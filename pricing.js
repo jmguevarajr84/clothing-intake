@@ -45,7 +45,7 @@ export function brandTier(brand, rules) {
   return null;
 }
 
-function roundPrice(p, mode) {
+export function roundPrice(p, mode) {
   if (mode === '99') return Math.max(0.99, Math.round(p) - 0.01);
   if (mode === 'half') return Math.max(0.5, Math.round(p * 2) / 2);
   return Math.max(1, Math.round(p));

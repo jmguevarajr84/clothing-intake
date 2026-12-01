@@ -265,3 +265,51 @@ textarea { min-height: 88px; resize: vertical; }
 .ac-item b { color: var(--accent); }
 .ac-add { color: var(--accent); font-weight: 600; }
 .catprompt { text-align: center; color: var(--muted); font-weight: 500; }
+
+/* ---------- v7: POS barcode labels, sales loop ---------- */
+.linkcard { display: flex; flex-direction: column; gap: 2px; color: inherit; }
+.linkcard span { color: var(--muted); font-size: 14px; }
+.filters { margin-bottom: 12px; }
+.row .right .badge { margin-top: 4px; }
+.status .st-top { font-size: 17px; }
+.status .st-line { margin-top: 6px; }
+.mdbox { margin-top: 12px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--danger) 10%, var(--card)); border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.mdbox .btn { margin-top: 8px; }
+.soldform { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+input[type=date] { width: 100%; font: inherit; font-size: 17px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-height: 48px; }
+.hist { border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+.hist .badge { margin-right: 2px; }
+.meter { display: flex; height: 30px; border-radius: 8px; overflow: hidden; font-size: 12px; font-weight: 700; }
+.meter span { display: grid; place-items: center; white-space: nowrap; overflow: hidden; min-width: 0; }
+.m-low { background: color-mix(in srgb, var(--warn) 30%, var(--card)); }
+.m-right { background: color-mix(in srgb, var(--ok) 30%, var(--card)); }
+.m-high { background: color-mix(in srgb, var(--danger) 30%, var(--card)); }
+.tablewrap { overflow-x: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl th, .tbl td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tbl th { color: var(--muted); font-weight: 600; }
+select { appearance: none; -webkit-appearance: none; }
+.importmap { margin-top: 14px; }
+
+/* Label with barcode */
+.tag2 { background: #fff; color: #000; display: flex; flex-direction: column; padding: .06in .08in; box-sizing: border-box; border: 1px dashed #bbb; overflow: hidden; font-family: -apple-system, system-ui, "Segoe UI", sans-serif; }
+.tag2 .t2-head { min-width: 0; }
+.tag2 .l-title { font-size: 7.5pt; font-weight: 700; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag2 .l-meta { font-size: 6.5pt; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag2 .t2-body { flex: 1; display: flex; align-items: stretch; gap: .06in; min-height: 0; margin-top: .03in; }
+.tag2 .t2-code { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tag2 .l-bar { flex: 1; min-height: 0; }
+.tag2 .l-bar svg { width: 100%; height: 100%; display: block; }
+.tag2 .l-sku { font-size: 6.5pt; font-family: ui-monospace, Menlo, Consolas, monospace; text-align: center; letter-spacing: .5px; }
+.tag2 .t2-price { display: flex; flex-direction: column; justify-content: center; align-items: flex-end; flex-shrink: 0; }
+.tag2 .l-price { font-size: 15pt; font-weight: 800; line-height: 1; }
+.tag2 .l-was { font-size: 6.5pt; text-decoration: line-through; }
+.tag2 .l-qr { height: 100%; aspect-ratio: 1; flex-shrink: 0; }
+.tag2 .l-qr svg { width: 100%; height: 100%; display: block; }
+.tag2.tall .l-title { font-size: 11pt; white-space: normal; }
+.tag2.tall .l-meta { font-size: 9pt; }
+.tag2.tall .t2-body { flex-direction: column; }
+.tag2.tall .t2-price { align-items: center; order: -1; }
+.tag2.tall .l-price { font-size: 26pt; }
+.tag2.tall .l-sku { font-size: 9pt; }
+@media print { .tag2 { border: 0; } }

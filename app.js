@@ -6,8 +6,13 @@ import {
 import qrcode from './vendor/qrcode.mjs';
 import { suggestBrands, isKnownBrand, addCustomBrand, getCustomBrands, setCustomBrands } from './brands.js';
 import {
-  getRules, saveRules, resetRules, rulePrice, compPrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
+  getRules, saveRules, resetRules, rulePrice, compPrice, roundPrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
 } from './pricing.js';
+import { code128Svg } from './barcode.js';
+import {
+  outcome, historyAdjust, markdownSuggestion, listedAt, daysBetween, originalPrice, getPolicy, savePolicy,
+  parseCSV, guessColumns, matchSales, DAY,
+} from './sales.js';
 
 // ---------- Barcode / QR reading (loaded on first use) ----------
 let zxingReady;
@@ -58,7 +63,7 @@ const objURL = (blob) => { const u = URL.createObjectURL(blob); objUrls.push(u);
 const releaseUrls = () => { objUrls.forEach(URL.revokeObjectURL); objUrls = []; };
 
 // ---------- Settings ----------
-const DEFAULTS = { prefix: 'UC', next: 1, apiKey: '', webSearch: true, labelSize: '2.25x1.25', qrMode: 'full' };
+const DEFAULTS = { prefix: 'UC', next: 1, apiKey: '', webSearch: true, labelSize: '2.25x1.25', qrMode: 'full', labelCodes: 'barcode' };
 const settings = {
   get() { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('settings') || '{}') }; },
   set(s) { localStorage.setItem('settings', JSON.stringify(s)); },
@@ -174,12 +179,15 @@ async function saveFile(name, blob) {
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 function toCSV(items) {
   const head = ['SKU', 'Title', 'Department', 'Category', 'Type', 'Style', 'Full category', 'Brand', 'Size', 'Size type', 'Color', 'Secondary color',
-    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created', 'Barcode', 'Price based on', 'Sold prices found', 'Sold count', 'For sale count'];
+    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created', 'Barcode', 'Price based on', 'Sold prices found', 'Sold count', 'For sale count',
+    'Status', 'Listed', 'Original price', 'Markdowns', 'Sold date', 'Sold price', 'Sold where', 'Days to sell', 'Pricing result'];
   const rows = items.sort((a, b) => a.createdAt - b.createdAt).map((p) => [
     p.sku, p.title, p.department, p.path?.[0], p.path?.[1], p.path?.slice(2).join(' > '), pathText(p), p.brand, p.size, p.sizeType, p.color, p.color2,
     p.pattern, p.material, p.condition, attrText(p), (p.styleTags || []).join(', '), p.flaws, p.price ?? '', p.priceLow ?? '', p.priceHigh ?? '',
     p.description, p.source, p.notes, (p.photos || []).length, new Date(p.createdAt).toLocaleString(), p.upc ? `="${p.upc}"` : '',
     { comps: 'Sold listings', rule: 'Price rules', ai: 'AI', manual: 'Entered by hand' }[p.priceSource] || '', p.comps, p.soldCount, p.activeCount,
+    p.status || 'active', new Date(listedAt(p)).toLocaleDateString(), originalPrice(p) ?? '', (p.markdowns || []).map((m) => `${new Date(m.at).toLocaleDateString()} ${m.pct}% to $${m.to}`).join('; '),
+    p.soldAt ? new Date(p.soldAt).toLocaleDateString() : '', p.soldPrice ?? '', p.soldChannel || '', outcome(p)?.sold ? outcome(p).days : '', outcome(p)?.verdict ? outcome(p).label : '',
   ]);
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -198,6 +206,18 @@ const field = (label, inner, id) => `<div class="field">${id ? `<label for="${id
 const input = (name, value, attrs = '') => `<input type="text" id="${name}" name="${name}" value="${esc(value)}" ${attrs}>`;
 
 const thumb = (p) => (p.photos?.length ? `<img class="thumb" src="${objURL(p.photos[0])}" alt="">` : `<div class="thumb">No photo</div>`);
+const VERDICT_CLASS = { low: 'warn', right: 'ok', high: 'bad' };
+function statusBadge(p) {
+  const st = p.status || 'active';
+  if (st === 'sold') {
+    const o = outcome(p);
+    return `<span class="badge ${VERDICT_CLASS[o?.verdict] || 'grey'}">Sold · ${o ? o.days + 'd' : ''}</span>`;
+  }
+  if (st === 'removed') return '<span class="badge grey">Removed</span>';
+  const days = daysBetween(listedAt(p), Date.now());
+  const md = markdownSuggestion(p);
+  return `<span class="badge ${md ? 'bad' : days > 60 ? 'warn' : 'grey'}">${md ? `Mark down · ${days}d` : `${days}d`}</span>`;
+}
 const productRow = (p) => `
   <a class="row" href="#/item/${p.id}">
     ${thumb(p)}
@@ -205,42 +225,63 @@ const productRow = (p) => `
       <div class="t1">${esc(p.title || autoTitle(p))}</div>
       <div class="t2">${esc(p.sku)}${p.size ? ` · Size ${esc(p.size)}` : ''}${p.condition ? ` · ${esc(p.condition)}` : ''}</div>
     </div>
-    <div class="right"><b>${money(p.price)}</b></div>
+    <div class="right"><b>${money(p.status === 'sold' ? p.soldPrice ?? p.price : p.price)}</b><div>${statusBadge(p)}</div></div>
   </a>`;
 
 // ---------- Screens ----------
+let homeFilter = 'active';
 async function home() {
   setBar('Clothing Intake');
   const items = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
-  const today = new Date().toDateString();
-  const total = items.reduce((n, p) => n + (p.price || 0), 0);
+  items.forEach((p) => { p.status ||= 'active'; });
+  const active = items.filter((p) => p.status === 'active');
+  const needMd = active.filter((p) => markdownSuggestion(p));
+  const sold = items.filter((p) => p.status === 'sold');
+  const FILTERS = {
+    active: { label: `In stock (${active.length})`, list: active },
+    markdown: { label: `Needs markdown (${needMd.length})`, list: needMd },
+    sold: { label: `Sold (${sold.length})`, list: [...sold].sort((a, b) => (b.soldAt || 0) - (a.soldAt || 0)) },
+    all: { label: `All (${items.length})`, list: items },
+  };
 
   view.innerHTML = `
     <div class="stats">
-      <div class="stat"><b>${items.filter((p) => new Date(p.createdAt).toDateString() === today).length}</b><span>Added today</span></div>
-      <div class="stat"><b>${items.length}</b><span>Items</span></div>
-      <div class="stat"><b>${money(total) || '$0.00'}</b><span>Total value</span></div>
+      <div class="stat"><b>${active.length}</b><span>In stock · ${money(active.reduce((n, p) => n + (p.price || 0), 0)) || '$0.00'}</span></div>
+      <div class="stat"><b>${needMd.length}</b><span>Need markdown</span></div>
+      <div class="stat"><b>${sold.length}</b><span>Sold</span></div>
     </div>
+    <a class="card linkcard" href="#/sales"><b>📊 Sales &amp; pricing</b><span>Import POS sales, see what's priced right, export to your POS ›</span></a>
     <div class="searchrow">
       <input type="search" id="q" placeholder="Search title, SKU, brand, size, color…" autocomplete="off">
       <label class="btn" title="Scan a price label">▥ Scan<input type="file" id="scanlabel" accept="image/*" capture="environment" hidden></label>
     </div>
+    <div class="chips filters" id="filters">${Object.entries(FILTERS).map(([k, v]) => `<button type="button" class="chip${k === homeFilter ? ' on' : ''}" data-v="${k}">${v.label}</button>`).join('')}</div>
     <div id="results"></div>
     <a class="fab" href="#/new">+ New item</a>`;
 
   const draw = (q) => {
     releaseUrls();
     q = q.trim().toLowerCase();
+    const base = q ? items : FILTERS[homeFilter].list;
     const list = q
-      ? items.filter((p) => [p.title, p.sku, p.brand, p.size, p.color, p.color2, pathText(p), p.material, (p.styleTags || []).join(' ')].some((v) => String(v ?? '').toLowerCase().includes(q)))
-      : items;
+      ? base.filter((p) => [p.title, p.sku, p.brand, p.size, p.color, p.color2, pathText(p), p.material, (p.styleTags || []).join(' ')].some((v) => String(v ?? '').toLowerCase().includes(q)))
+      : base;
+    $('#filters').hidden = !!q;
     $('#results').innerHTML = list.length
       ? `<div class="list">${list.map(productRow).join('')}</div>`
       : q ? `<div class="empty">No matches.</div>`
-        : `<div class="empty"><p><b>No items yet.</b></p><p>Tap <b>+ New item</b> and take a photo of a piece of clothing.</p></div>`;
+        : items.length ? `<div class="empty">Nothing here.</div>`
+          : `<div class="empty"><p><b>No items yet.</b></p><p>Tap <b>+ New item</b> and take a photo of a piece of clothing.</p></div>`;
   };
   draw('');
   $('#q').addEventListener('input', (e) => draw(e.target.value));
+  $('#filters').addEventListener('click', (e) => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    homeFilter = c.dataset.v;
+    $('#filters').querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
+    draw('');
+  });
 
   // Scan one of our labels (QR) or a tag barcode to find an item.
   $('#scanlabel').addEventListener('change', async (e) => {
@@ -251,8 +292,8 @@ async function home() {
     let text = null;
     try { text = await readCode(file); } catch (err) { console.error(err); }
     if (!text) { toast("Couldn't read a code. Try a closer, sharper photo.", 3000); return; }
-    const sku = text.match(/SKU:\s*(\S+)/)?.[1];
-    const hit = items.find((p) => (sku && p.sku === sku) || p.upc === text.trim());
+    const sku = text.match(/SKU:\s*(\S+)/)?.[1] || text.trim().toUpperCase();
+    const hit = items.find((p) => p.sku === sku || p.upc === text.trim());
     if (hit) { location.hash = `#/item/${hit.id}`; return; }
     $('#q').value = sku || text.trim();
     draw($('#q').value);
@@ -270,10 +311,13 @@ async function itemScreen(id) {
   f.attrs ||= {};
   f.path ||= [];
   if (f.price != null && !f.priceSource) f.priceSource = 'manual'; // keep prices saved before price rules existed
+  const allItems = await getAll();
+  const locked = !!existing; // its label is already printed: suggest new prices, never change them silently
   setBar(existing ? existing.sku : 'New item', existing ? '#/' : '#/');
 
   view.innerHTML = `
     <form id="f" autocomplete="off">
+      <div id="statuscard"></div>
       <div class="card">
         <div class="photos" id="photos"></div>
         <div class="btns tools">
@@ -337,6 +381,7 @@ async function itemScreen(id) {
             <div><label for="activeCount" class="small muted">How many for sale now (eBay results)</label>
               <input type="number" id="activeCount" name="activeCount" inputmode="numeric" min="0" value="${esc(f.activeCount)}" placeholder="e.g. 300"></div>
           </div></div>
+        <div id="histbox"></div>
         <div id="recbox"></div>
         <div class="field"><label for="price"><span class="stepnum">3</span> Price</label>
           <div class="money"><input type="text" id="price" name="price" inputmode="decimal" value="${f.price ?? ''}" placeholder="0.00"></div>
@@ -451,10 +496,35 @@ async function itemScreen(id) {
   // --- price: sold comps (best) > price rules (fallback); a price you type always wins ---
   const setPrice = (v, source) => { f.price = v; f.priceSource = source; form.elements.price.value = v.toFixed(2); };
   const drawRule = () => {
-    const rec = compPrice(f);
-    const rp = rulePrice(f);
-    if (rec && f.priceSource !== 'manual') setPrice(rec.price, 'comps');
-    else if (!rec && rp && (!f.priceSource || f.priceSource === 'rule' || f.priceSource === 'comps')) setPrice(rp.price, 'rule');
+    const rec0 = compPrice(f);
+    const rp0 = rulePrice(f);
+    // Learn from your own sales of similar items
+    const hist = f.path.length ? historyAdjust(f, allItems) : null;
+    const adj = (v) => (hist && hist.mult !== 1 ? roundPrice(v * hist.mult, getRules().rounding) : v);
+    const rec = rec0 && { ...rec0, price: adj(rec0.price) };
+    const rp = rp0 && { ...rp0, price: adj(rp0.price) };
+    if (!locked) {
+      if (rec && f.priceSource !== 'manual') setPrice(rec.price, 'comps');
+      else if (!rec && rp && (!f.priceSource || f.priceSource === 'rule' || f.priceSource === 'comps')) setPrice(rp.price, 'rule');
+    }
+    const current = parsePrice(form.elements.price.value);
+    const histPct = hist ? Math.round((hist.mult - 1) * 100) : 0;
+    const histNote = hist && histPct ? ` (includes ${histPct > 0 ? '+' : ''}${histPct}% from your sales history)` : '';
+
+    // Your own sales history
+    if (hist) {
+      const vLabel = { low: 'too low', right: 'right', high: 'too high' };
+      $('#histbox').innerHTML = `
+        <div class="hist">
+          <div class="rec-top"><span>Your sales history</span><span class="small muted">${esc(hist.level)}</span></div>
+          <div class="rec-line">${hist.soldCount} sold${hist.avgDays != null ? `, average <b>${hist.avgDays} days</b> to sell` : ''} ·
+            <span class="badge warn">${hist.counts.low} too low</span> <span class="badge ok">${hist.counts.right} right</span> <span class="badge bad">${hist.counts.high} too high</span></div>
+          <div class="rec-line"><b>${histPct > 0 ? `Similar items sold too fast. Prices raised ${histPct}%.` : histPct < 0 ? `Similar items sat too long. Prices lowered ${-histPct}%.` : 'Similar items are selling in about 3 months. Prices kept as is.'}</b></div>
+          ${hist.examples.map((x) => `<div class="rec-line muted">${esc(x.title)} · listed ${money(x.price)} · sold in ${x.days} days (${vLabel[x.verdict]})</div>`).join('')}
+        </div>`;
+    } else {
+      $('#histbox').innerHTML = f.path.length ? `<p class="small muted">Your sales history: not enough similar items sold yet (needs 3). Pricing gets smarter as you import sales.</p>` : '';
+    }
 
     // Recommendation card
     if (rec) {
@@ -462,28 +532,32 @@ async function itemScreen(id) {
       $('#recbox').innerHTML = `
         <div class="rec">
           <div class="rec-top"><span>Recommended price</span><b>${money(rec.price)}</b></div>
+          ${histNote ? `<div class="rec-line"><b>${esc(histNote.slice(2, -1))}</b></div>` : ''}
           <div class="rec-line"><span class="badge ${rec.demand.pct >= 0.55 ? 'ok' : rec.demand.pct >= 0.42 ? 'warn' : 'bad'}">${esc(rec.demand.name)}</span>${str}</div>
           <div class="rec-line">${esc(rec.demand.note)}</div>
           <div class="rec-line muted">Sold ${money(rec.low)} – ${money(rec.high)}, middle ${money(rec.middle)} · ${rec.count} sold price${rec.count === 1 ? '' : 's'}${rec.trimmed ? ` (${rec.trimmed} outliers ignored)` : ''} · ${rec.confidence} confidence${rec.count < 5 ? ': add 5+ prices for a better estimate' : ''}</div>
           ${rec.condMult !== 1 ? `<div class="rec-line muted">Adjusted ${rec.condMult > 1 ? '+' : ''}${Math.round((rec.condMult - 1) * 100)}% for ${esc(f.condition)} condition.</div>` : ''}
           <div class="rec-line muted">Selling online where buyers make offers? List at about ${money(rec.offerPrice)} so you land near ${money(rec.price)}.</div>
-          ${f.priceSource === 'manual' ? `<button type="button" class="linkbtn" id="userec">Use ${money(rec.price)}</button>` : ''}
+          ${(f.priceSource === 'manual' || locked) && current !== rec.price ? `<button type="button" class="linkbtn" id="userec">Use ${money(rec.price)}</button>` : ''}
         </div>`;
-      $('#userec')?.addEventListener('click', () => { setPrice(rec.price, 'comps'); drawRule(); });
+      $('#userec')?.addEventListener('click', () => { setPrice(rec.price, locked ? 'manual' : 'comps'); drawRule(); });
     } else {
       $('#recbox').innerHTML = '';
     }
 
     // Small explanation under the price box
     let hint = '';
-    if (f.priceSource === 'comps') hint = 'Using the recommended price from sold listings.';
+    if (locked) {
+      hint = 'This price is on the printed label. It only changes if you edit it or apply a markdown.';
+      if (!rec && rp && current !== rp.price) hint += ` Price rules now suggest ${money(rp.price)}${histNote}. <button type="button" class="linkbtn" id="userule">Use ${money(rp.price)}</button>`;
+    } else if (f.priceSource === 'comps') hint = `Using the recommended price from sold listings${histNote}.`;
     else if (rp) {
-      hint = `Price rules: <b>${money(rp.price)}</b> <span class="steps">(${esc(rp.steps.join(' · '))})</span>`;
+      hint = `Price rules: <b>${money(rp.price)}</b> <span class="steps">(${esc([...rp.steps, ...(histPct ? [`your sales history ${histPct > 0 ? '+' : ''}${histPct}%`] : [])].join(' · '))})</span>`;
       if (f.priceSource === 'rule') hint += ' · Enter sold prices above for a market-based price.';
       else if (!rec) hint += ` <button type="button" class="linkbtn" id="userule">Use ${money(rp.price)}</button>`;
     }
     $('#rulehint').innerHTML = hint;
-    $('#userule')?.addEventListener('click', () => { setPrice(rp.price, 'rule'); drawRule(); });
+    $('#userule')?.addEventListener('click', () => { setPrice(rp.price, locked ? 'manual' : 'rule'); drawRule(); });
   };
 
   // --- links to sold listings ---
@@ -676,6 +750,80 @@ async function itemScreen(id) {
     }
   });
 
+  // --- status: on the floor / sold / removed (saved items only) ---
+  const fmtDay = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const CHANNELS = ['Store', 'eBay', 'Poshmark', 'Mercari', 'Depop', 'Facebook', 'Other'];
+  const drawStatus = () => {
+    const box = $('#statuscard');
+    if (!existing) { box.innerHTML = ''; return; }
+    const st = f.status || 'active';
+    const o = outcome(f);
+    let html = '';
+    if (st === 'sold') {
+      html = `
+        <div class="st-top"><span class="badge ${VERDICT_CLASS[o?.verdict] || 'grey'}">${esc(o?.label || 'Sold')}</span></div>
+        <div class="st-line">Sold <b>${fmtDay(f.soldAt)}</b> for <b>${money(f.soldPrice)}</b> (${esc(f.soldChannel || 'Store')})</div>
+        <div class="st-line muted">Listed ${fmtDay(listedAt(f))} at ${money(originalPrice(f))} · took <b>${o?.days ?? '?'} days</b> to sell (goal: about 90)</div>
+        <button type="button" class="linkbtn" id="unsell">Undo sale</button>`;
+    } else if (st === 'removed') {
+      html = `<div class="st-line"><b>Removed from the floor</b> ${f.removedAt ? fmtDay(f.removedAt) : ''}</div>
+        <button type="button" class="linkbtn" id="restore">Put back in stock</button>`;
+    } else {
+      const days = daysBetween(listedAt(f), Date.now());
+      const md = markdownSuggestion(f);
+      html = `
+        <div class="st-top"><b>In stock</b> · on the floor <b>${days} day${days === 1 ? '' : 's'}</b></div>
+        <div class="st-line muted">Listed ${fmtDay(listedAt(f))} at ${money(originalPrice(f))}${f.markdowns?.length ? ` · marked down to ${money(f.price)}` : ''}</div>
+        ${md ? `<div class="mdbox"><div>No sale after ${md.days} days. Suggested markdown: <b>${md.pct}% off → ${money(md.price)}</b></div>
+          <button type="button" class="btn primary sm" id="applymd">Mark down to ${money(md.price)} &amp; print new label</button></div>` : ''}
+        <div class="btns" style="margin-top:10px">
+          <button type="button" class="btn" id="marksold">Mark as sold</button>
+          <button type="button" class="btn" id="remove">Remove from floor</button>
+        </div>
+        <div id="soldform" class="soldform" hidden>
+          <div class="grid2">
+            <div class="field"><label for="sp">Sold for</label><div class="money"><input type="text" id="sp" inputmode="decimal" value="${f.price ?? ''}"></div></div>
+            <div class="field"><label for="sd">Date sold</label><input type="date" id="sd" value="${stamp()}"></div>
+          </div>
+          ${field('Where', chipRow('channel', CHANNELS, 'Store'))}
+          <button type="button" class="btn primary block" id="savesale">Save sale</button>
+        </div>`;
+    }
+    box.innerHTML = `<div class="card status">${html}</div>`;
+
+    $('#applymd')?.addEventListener('click', async () => {
+      const md = markdownSuggestion(f);
+      f.markdowns = [...(f.markdowns || []), { at: Date.now(), from: f.price, to: md.price, pct: md.pct }];
+      form.elements.price.value = md.price;
+      f.priceSource = 'manual';
+      const r = await save();
+      if (r) location.hash = `#/label/${r.id}`;
+    });
+    $('#marksold')?.addEventListener('click', () => { $('#soldform').hidden = !$('#soldform').hidden; });
+    $('#savesale')?.addEventListener('click', async () => {
+      const d = $('#sd').value ? new Date(`${$('#sd').value}T12:00:00`).getTime() : Date.now();
+      f.status = 'sold';
+      f.soldAt = d;
+      f.soldPrice = parsePrice($('#sp').value) ?? f.price;
+      f.soldChannel = $('#soldform .chips[data-name="channel"] .chip.on')?.dataset.v || 'Store';
+      if (await save()) { toast(`Sale saved: ${outcome(f)?.label}`); route(); }
+    });
+    $('#remove')?.addEventListener('click', async () => {
+      if (!confirm('Remove this item from the floor (donated, damaged, returned)?')) return;
+      f.status = 'removed'; f.removedAt = Date.now();
+      if (await save()) { toast('Removed'); route(); }
+    });
+    $('#unsell')?.addEventListener('click', async () => {
+      f.status = 'active'; delete f.soldAt; delete f.soldPrice; delete f.soldChannel;
+      if (await save()) route();
+    });
+    $('#restore')?.addEventListener('click', async () => {
+      f.status = 'active'; delete f.removedAt;
+      if (await save()) route();
+    });
+  };
+  drawStatus();
+
   // --- save ---
   const save = async () => {
     if (!f.department || !f.path.length) { toast('Pick a department and category'); $('#catsec').scrollIntoView({ behavior: 'smooth' }); return null; }
@@ -685,6 +833,10 @@ async function itemScreen(id) {
     detailFields(f.department, f.path[0]).hidden.forEach((k) => { f[k] = ''; }); // drop fields that don't apply (e.g. size type on boots)
     f.sku ||= nextSku();
     f.createdAt ||= Date.now();
+    f.listedAt ||= f.createdAt;
+    f.status ||= 'active';
+    // The first price (before any markdown) is what pricing is judged on.
+    if (!f.markdowns?.length && f.status !== 'sold') f.originalPrice = f.price;
     f.updatedAt = Date.now();
     await put(f);
     return f;
@@ -743,26 +895,33 @@ async function labelScreen(id) {
   const s = settings.get();
   const [w, h] = s.labelSize.split('x').map(Number);
   const meta = [p.size && `Size ${p.size}`, p.color, p.condition].filter(Boolean).join(' · ');
+  const withQr = s.labelCodes === 'both';
+  const was = p.markdowns?.length && originalPrice(p) > p.price ? originalPrice(p) : null;
   view.innerHTML = `
     <style id="pagesize">@page { size: ${w}in ${h}in; margin: 0; }</style>
     <div class="noprint card small muted">Label size: <b>${LABEL_SIZES[s.labelSize]}</b> (change in Settings). Tap Print, then choose your label printer.
-      Scan the QR code with a phone camera to see the item details.</div>
+      The barcode holds the SKU <b>${esc(p.sku)}</b>, which your POS uses to look up the item and price.</div>
     <div class="labelwrap">
-      <div class="tag ${h >= 2 ? 'tall' : ''}" style="width:${w}in;height:${h}in">
-        <div class="l-text">
+      <div class="tag2 ${h >= 2 ? 'tall' : ''} ${withQr ? 'withqr' : ''}" style="width:${w}in;height:${h}in">
+        <div class="t2-head">
           <div class="l-title">${esc(p.title || autoTitle(p))}</div>
           <div class="l-meta">${esc(meta)}</div>
-          <div class="l-price">${money(p.price) || ''}</div>
-          <div class="l-sku">${esc(p.sku)}</div>
         </div>
-        <div class="l-qr">${qrSvg(qrText(p))}</div>
+        <div class="t2-body">
+          <div class="t2-code">
+            <div class="l-bar">${code128Svg(p.sku, { height: 50 })}</div>
+            <div class="l-sku">${esc(p.sku)}</div>
+          </div>
+          <div class="t2-price">${was ? `<div class="l-was">was ${money(was)}</div>` : ''}<div class="l-price">${money(p.price) || ''}</div></div>
+          ${withQr ? `<div class="l-qr">${qrSvg(qrText(p))}</div>` : ''}
+        </div>
       </div>
     </div>
     <div class="noprint btns" style="margin-top:16px">
       <button class="btn primary" id="print">Print label</button>
       <a class="btn" href="#/new">+ Next item</a>
     </div>
-    <details class="noprint card small" style="margin-top:16px"><summary>What’s inside the QR code</summary><pre class="qrtext">${esc(qrText(p))}</pre></details>`;
+    ${withQr ? `<details class="noprint card small" style="margin-top:16px"><summary>What’s inside the QR code</summary><pre class="qrtext">${esc(qrText(p))}</pre></details>` : ''}`;
   $('#print').onclick = () => window.print();
 }
 
@@ -795,8 +954,9 @@ async function settingsScreen() {
       <div class="section-title">Labels</div>
       <div class="card">
         ${field('Label size', `<div class="chips" data-name="labelSize">${Object.entries(LABEL_SIZES).map(([k, label]) => `<button type="button" class="chip${k === s.labelSize ? ' on' : ''}" data-v="${k}">${label}</button>`).join('')}</div>`)}
+        ${field('Codes on the label', `<div class="chips" data-name="labelCodes"><button type="button" class="chip${s.labelCodes !== 'both' ? ' on' : ''}" data-v="barcode">Barcode only (for the POS)</button><button type="button" class="chip${s.labelCodes === 'both' ? ' on' : ''}" data-v="both">Barcode + QR code</button></div>`)}
+        <p class="small muted" style="margin-top:0">The barcode holds the SKU for your register scanner. The optional QR code holds the item details for phone cameras. It needs a larger label to fit.</p>
         ${field('QR code contains', `<div class="chips" data-name="qrMode"><button type="button" class="chip${s.qrMode === 'full' ? ' on' : ''}" data-v="full">All details</button><button type="button" class="chip${s.qrMode === 'compact' ? ' on' : ''}" data-v="compact">SKU, price & title only</button></div>`)}
-        <p class="small muted" style="margin-top:0">Use “SKU, price & title only” if your labels are small and the code is hard to scan.</p>
         <div class="grid2">
           ${field('SKU prefix', `<input type="text" id="prefix" name="prefix" value="${esc(s.prefix)}" autocapitalize="characters">`, 'prefix')}
           ${field('Next SKU number', `<input type="number" id="next" name="next" inputmode="numeric" min="1" value="${s.next}">`, 'next')}
@@ -817,7 +977,7 @@ async function settingsScreen() {
     <button class="btn danger block" id="wipe">Erase all items on this device</button>`;
 
   const form = $('#f');
-  const picks = { labelSize: s.labelSize, qrMode: s.qrMode };
+  const picks = { labelSize: s.labelSize, qrMode: s.qrMode, labelCodes: s.labelCodes };
   form.addEventListener('click', (e) => {
     const c = e.target.closest('.chip');
     if (!c) return;
@@ -853,7 +1013,7 @@ async function settingsScreen() {
     const items = await getAll();
     for (const p of items) p.photos = await Promise.all((p.photos || []).map(blobToDataURL));
     const { apiKey, ...safeSettings } = settings.get(); // never put the API key in a backup file
-    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, priceRules: getRules(), customBrands: getCustomBrands(), items });
+    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, priceRules: getRules(), customBrands: getCustomBrands(), salesPolicy: getPolicy(), items });
     saveFile(`clothing-backup-${stamp()}.json`, new Blob([json], { type: 'application/json' }));
   };
   $('#restore').onchange = async (e) => {
@@ -867,6 +1027,7 @@ async function settingsScreen() {
       const cur = settings.get();
       if ((data.settings?.next || 0) > cur.next) settings.set({ ...cur, next: data.settings.next });
       if (data.priceRules) saveRules(data.priceRules);
+      if (data.salesPolicy) savePolicy(data.salesPolicy);
       if (Array.isArray(data.customBrands)) setCustomBrands([...new Set([...getCustomBrands(), ...data.customBrands])]);
       toast('Backup restored');
       location.hash = '#/';
@@ -881,6 +1042,162 @@ async function settingsScreen() {
     toast('All items erased');
     location.hash = '#/';
   };
+}
+
+// ---------- Sales & pricing ----------
+function posCSV(items) {
+  const head = ['SKU', 'Barcode', 'Item Name', 'Price', 'Category', 'Description', 'Brand', 'Size', 'Color', 'Condition', 'Quantity'];
+  const rows = items.map((p) => [p.sku, p.sku, p.title || autoTitle(p), (p.price ?? 0).toFixed(2), pathText(p), p.description, p.brand, p.size, p.color, p.condition, 1]);
+  return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+}
+
+async function salesScreen() {
+  setBar('Sales & pricing', '#/');
+  const items = (await getAll()).map((p) => ({ ...p, status: p.status || 'active' }));
+  const pol = getPolicy();
+  const lastExport = Number(localStorage.getItem('lastPosExport') || 0);
+  const active = items.filter((p) => p.status === 'active');
+  const changed = active.filter((p) => (p.updatedAt || p.createdAt) > lastExport);
+  const results = items.map((p) => ({ p, o: outcome(p) })).filter((x) => x.o?.verdict);
+  const soldR = results.filter((x) => x.o.sold);
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((s, x) => s + x.o.days, 0) / arr.length) : null);
+  const count = (arr, v) => arr.filter((x) => x.o.verdict === v).length;
+  const pct = (n, d) => (d ? Math.round((n / d) * 100) : 0);
+
+  // per top category
+  const cats = {};
+  results.forEach((x) => { const k = [x.p.department, x.p.path?.[0]].filter(Boolean).join(' › ') || 'Other'; (cats[k] ||= []).push(x); });
+  const catRows = Object.entries(cats).sort((a, b) => b[1].length - a[1].length).map(([k, arr]) => {
+    const mults = arr.map((x) => x.o.mult).sort((a, b) => a - b);
+    const med = mults[Math.floor(mults.length / 2)];
+    const adj = arr.length >= 3 ? Math.round((med - 1) * (arr.length / (arr.length + 3)) * 100) : null;
+    const s = arr.filter((x) => x.o.sold);
+    return `<tr><td>${esc(k)}</td><td>${s.length}</td><td>${avg(s) ?? '–'}</td>
+      <td><span class="badge warn">${count(arr, 'low')}</span> <span class="badge ok">${count(arr, 'right')}</span> <span class="badge bad">${count(arr, 'high')}</span></td>
+      <td>${adj == null ? '<span class="muted">need 3+</span>' : adj === 0 ? 'keep' : `<b>${adj > 0 ? '+' : ''}${adj}%</b>`}</td></tr>`;
+  }).join('');
+
+  view.innerHTML = `
+    <div class="section-title">1 · Send items to your POS</div>
+    <div class="card">
+      <p class="small muted" style="margin-top:0">Download a spreadsheet of in-stock items (SKU, barcode, name, price…) and import it into your POS item list. After markdowns, export again so the register has the new prices.</p>
+      <div class="btns">
+        <button class="btn primary" id="expnew">New &amp; changed (${changed.length})</button>
+        <button class="btn" id="expall">All in stock (${active.length})</button>
+      </div>
+      <p class="small muted">${lastExport ? `Last export: ${new Date(lastExport).toLocaleString()}` : 'Not exported yet.'}</p>
+    </div>
+
+    <div class="section-title">2 · Bring in sales from your POS</div>
+    <div class="card">
+      <p class="small muted" style="margin-top:0">Export a sales report from your POS as a CSV spreadsheet (it needs the SKU, date and price columns), then choose it here. Each matching item is marked sold with its date and price.
+        Online sales: open the item and tap <b>Mark as sold</b>.</p>
+      <label class="btn primary block">Choose sales file (CSV)<input type="file" id="salesfile" accept=".csv,text/csv,text/plain" hidden></label>
+      <div id="importbox"></div>
+    </div>
+
+    <div class="section-title">3 · How your pricing is doing</div>
+    <div class="card">
+      ${results.length ? `
+        <div class="stats" style="margin-bottom:12px">
+          <div class="stat"><b>${soldR.length}</b><span>Sold</span></div>
+          <div class="stat"><b>${avg(soldR) ?? '–'}</b><span>Avg days to sell (goal 90)</span></div>
+          <div class="stat"><b>${pct(count(results, 'right'), results.length)}%</b><span>Priced right</span></div>
+        </div>
+        <div class="meter">
+          <span class="m-low" style="flex:${count(results, 'low')}">${count(results, 'low') ? `${pct(count(results, 'low'), results.length)}% too low` : ''}</span>
+          <span class="m-right" style="flex:${count(results, 'right')}">${count(results, 'right') ? `${pct(count(results, 'right'), results.length)}% right` : ''}</span>
+          <span class="m-high" style="flex:${count(results, 'high')}">${count(results, 'high') ? `${pct(count(results, 'high'), results.length)}% too high` : ''}</span>
+        </div>
+        <p class="small muted">Too low = sold in ${pol.tooFastDays} days or less. Right = ${pol.tooFastDays + 1}–${pol.tooSlowDays} days. Too high = over ${pol.tooSlowDays} days or still unsold.</p>
+        <div class="tablewrap"><table class="tbl">
+          <thead><tr><th>Category</th><th>Sold</th><th>Avg days</th><th>Low · Right · High</th><th>Next prices</th></tr></thead>
+          <tbody>${catRows}</tbody></table></div>
+        <p class="small muted">“Next prices” is how much new items in that group are adjusted automatically. The app uses the most specific match it has 3+ results for (same type, brand level and condition first).</p>`
+    : `<p class="muted" style="margin:0">No results yet. Once items sell (or sit past ${pol.tooSlowDays} days), you'll see here whether they were priced too low, right, or too high, and new prices adjust automatically.</p>`}
+    </div>
+
+    <div class="section-title">Timing rules</div>
+    <form class="card" id="polform">
+      <div class="grid2">
+        ${field('Too low if sold within (days)', `<input type="number" name="tooFastDays" value="${pol.tooFastDays}" min="1" inputmode="numeric">`)}
+        ${field('Too high if not sold after (days)', `<input type="number" name="tooSlowDays" value="${pol.tooSlowDays}" min="1" inputmode="numeric">`)}
+        ${field('First markdown after (days)', `<input type="number" name="markdown1Days" value="${pol.markdown1Days}" min="1" inputmode="numeric">`)}
+        ${field('First markdown (% off)', `<input type="number" name="markdown1Pct" value="${pol.markdown1Pct}" min="0" max="90" inputmode="numeric">`)}
+        ${field('Second markdown after (days)', `<input type="number" name="markdown2Days" value="${pol.markdown2Days}" min="1" inputmode="numeric">`)}
+        ${field('Second markdown (% off)', `<input type="number" name="markdown2Pct" value="${pol.markdown2Pct}" min="0" max="90" inputmode="numeric">`)}
+      </div>
+      <button class="btn block" type="submit">Save timing rules</button>
+    </form>`;
+
+  const exportPos = (list) => {
+    if (!list.length) { toast('Nothing to export'); return; }
+    saveFile(`pos-items-${stamp()}.csv`, new Blob([posCSV(list)], { type: 'text/csv' }));
+    localStorage.setItem('lastPosExport', String(Date.now()));
+  };
+  $('#expnew').onclick = () => exportPos(changed);
+  $('#expall').onclick = () => exportPos(active);
+
+  $('#polform').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.target));
+    const next = {};
+    for (const [k, v] of Object.entries(d)) next[k] = Math.max(0, parseInt(v, 10) || 0);
+    if (next.tooSlowDays <= next.tooFastDays) { toast('"Too high" days must be more than "too low" days'); return; }
+    savePolicy(next);
+    toast('Timing rules saved');
+    salesScreen();
+  });
+
+  $('#salesfile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const rows = parseCSV(await file.text());
+    if (rows.length < 2) { $('#importbox').innerHTML = '<p class="err">That file looks empty.</p>'; return; }
+    const cols = guessColumns(rows);
+    const opt = (sel) => `<option value="-1">(none)</option>${cols.header.map((h, i) => `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('')}`;
+    $('#importbox').innerHTML = `
+      <div class="importmap">
+        <p class="small"><b>${esc(file.name)}</b>: ${rows.length - cols.headerIdx - 1} rows. Check the columns:</p>
+        <div class="grid2">
+          ${field('SKU / barcode column', `<select id="c-sku">${opt(cols.sku)}</select>`)}
+          ${field('Date column', `<select id="c-date">${opt(cols.date)}</select>`)}
+          ${field('Price column', `<select id="c-price">${opt(cols.price)}</select>`)}
+          ${field('Quantity column', `<select id="c-qty">${opt(cols.qty)}</select>`)}
+        </div>
+        <div id="preview" class="small"></div>
+        <button type="button" class="btn primary block" id="applysales">Mark these items sold</button>
+      </div>`;
+    const current = () => ({ ...cols, sku: +$('#c-sku').value, date: +$('#c-date').value, price: +$('#c-price').value, qty: +$('#c-qty').value });
+    let result;
+    const preview = () => {
+      const c = current();
+      if (c.sku < 0) { $('#preview').innerHTML = '<p class="err">Pick the column that has the SKU or barcode.</p>'; $('#applysales').disabled = true; return; }
+      result = matchSales(rows, c, items);
+      const fresh = result.matches.filter((m) => m.item.status !== 'sold');
+      $('#preview').innerHTML = `<p><b>${result.matches.length}</b> sale${result.matches.length === 1 ? '' : 's'} matched your items${result.matches.length - fresh.length ? ` (${result.matches.length - fresh.length} already marked sold)` : ''}.
+        ${result.unmatched ? `${result.unmatched} row${result.unmatched === 1 ? '' : 's'} didn't match any SKU (other products). ` : ''}${result.skipped ? `${result.skipped} skipped (refunds, blanks or duplicates).` : ''}</p>
+        ${fresh.slice(0, 5).map((m) => `<div class="muted">${esc(m.item.sku)} · ${esc(m.item.title)} · ${money(m.soldPrice)} · ${new Date(m.soldAt).toLocaleDateString()}</div>`).join('')}`;
+      $('#applysales').disabled = !fresh.length;
+    };
+    ['#c-sku', '#c-date', '#c-price', '#c-qty'].forEach((s) => $(s).addEventListener('change', preview));
+    preview();
+    $('#applysales').onclick = async () => {
+      let n = 0;
+      for (const m of result.matches) {
+        if (m.item.status === 'sold') continue;
+        const p = await getOne(m.item.id);
+        Object.assign(p, { status: 'sold', soldAt: m.soldAt, soldPrice: m.soldPrice, soldChannel: 'Store', updatedAt: Date.now() });
+        p.listedAt ||= p.createdAt;
+        p.originalPrice ??= p.price;
+        await put(p);
+        n++;
+      }
+      toast(`${n} item${n === 1 ? '' : 's'} marked sold`);
+      salesScreen();
+    };
+  });
 }
 
 function rulesScreen() {
@@ -967,6 +1284,7 @@ const routes = [
   [/^#\/label\/([^/]+)$/, (id) => labelScreen(id)],
   [/^#\/settings$/, () => settingsScreen()],
   [/^#\/rules$/, () => rulesScreen()],
+  [/^#\/sales$/, () => salesScreen()],
 ];
 async function route() {
   releaseUrls();
