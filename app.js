@@ -5,7 +5,7 @@ import {
 } from './taxonomy.js';
 import qrcode from './vendor/qrcode.mjs';
 import {
-  getRules, saveRules, resetRules, rulePrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
+  getRules, saveRules, resetRules, rulePrice, compPrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
 } from './pricing.js';
 
 // ---------- Barcode / QR reading (loaded on first use) ----------
@@ -173,11 +173,12 @@ async function saveFile(name, blob) {
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 function toCSV(items) {
   const head = ['SKU', 'Title', 'Department', 'Category', 'Type', 'Style', 'Full category', 'Brand', 'Size', 'Size type', 'Color', 'Secondary color',
-    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created', 'Barcode'];
+    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created', 'Barcode', 'Price based on', 'Sold prices found', 'Sold count', 'For sale count'];
   const rows = items.sort((a, b) => a.createdAt - b.createdAt).map((p) => [
     p.sku, p.title, p.department, p.path?.[0], p.path?.[1], p.path?.slice(2).join(' > '), pathText(p), p.brand, p.size, p.sizeType, p.color, p.color2,
     p.pattern, p.material, p.condition, attrText(p), (p.styleTags || []).join(', '), p.flaws, p.price ?? '', p.priceLow ?? '', p.priceHigh ?? '',
     p.description, p.source, p.notes, (p.photos || []).length, new Date(p.createdAt).toLocaleString(), p.upc ? `="${p.upc}"` : '',
+    { comps: 'Sold listings', rule: 'Price rules', ai: 'AI', manual: 'Entered by hand' }[p.priceSource] || '', p.comps, p.soldCount, p.activeCount,
   ]);
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -275,9 +276,11 @@ async function itemScreen(id) {
       <div class="card">
         <div class="photos" id="photos"></div>
         <div class="btns tools">
-          <button type="button" class="btn" id="lens">🔍 Search by photo</button>
+          <button type="button" class="btn" id="lens">🔍 Google Lens</button>
           <label class="btn">▥ Scan tag barcode<input type="file" id="scanupc" accept="image/*" capture="environment" hidden></label>
         </div>
+        <p class="small muted" style="margin:8px 0 0">Google Lens opens in the free Google app. Point it at the item or its tag to find the brand and similar items.
+          <button type="button" class="linkbtn" id="sharephoto">Or send this photo</button></p>
         <div id="upcbox"></div>
         ${s.apiKey
     ? `<button type="button" class="btn ai block" id="analyze">✨ Fill in with AI</button>`
@@ -310,22 +313,35 @@ async function itemScreen(id) {
         <div class="card" id="attrsec"></div>
       </div>
 
-      <div class="section-title">Listing &amp; price</div>
+      <div class="section-title">Price</div>
+      <div class="card">
+        <div class="field"><label for="mq"><span class="stepnum">1</span> Look up what it sold for</label>
+          <input type="search" id="mq" placeholder="Pick a category and brand first">
+          <div class="btns market" id="market"></div>
+          <p class="small muted" style="margin:8px 0 0">eBay sold shows the last 90 days. Note the prices of items most like yours, plus how many results each eBay search shows.</p></div>
+        <div class="field"><label for="comps"><span class="stepnum">2</span> Enter the sold prices you found</label>
+          <input type="text" id="comps" name="comps" inputmode="decimal" value="${esc(f.comps)}" placeholder="e.g. 18 22 15 25 20 19">
+          <div class="grid2 counts">
+            <div><label for="soldCount" class="small muted">How many sold (eBay sold results)</label>
+              <input type="number" id="soldCount" name="soldCount" inputmode="numeric" min="0" value="${esc(f.soldCount)}" placeholder="e.g. 120"></div>
+            <div><label for="activeCount" class="small muted">How many for sale now (eBay results)</label>
+              <input type="number" id="activeCount" name="activeCount" inputmode="numeric" min="0" value="${esc(f.activeCount)}" placeholder="e.g. 300"></div>
+          </div></div>
+        <div id="recbox"></div>
+        <div class="field"><label for="price"><span class="stepnum">3</span> Price</label>
+          <div class="money"><input type="text" id="price" name="price" inputmode="decimal" value="${f.price ?? ''}" placeholder="0.00"></div>
+          <div id="rulehint" class="small muted"></div>
+          <div id="pricehint" class="small muted"></div></div>
+      </div>
+
+      <div class="section-title">Listing</div>
       <div class="card">
         ${field('Title', input('title', f.title, 'maxlength="80" placeholder="Filled in automatically if left blank"'), 'title')}
         <div class="field"><label for="description">Description</label>
           <textarea id="description" name="description" rows="6">${esc(f.description)}</textarea>
           <button type="button" class="linkbtn" id="copydesc">Copy title + description</button></div>
         ${field('Style tags', input('styleTags', (f.styleTags || []).join(', '), 'placeholder="e.g. Vintage, Y2K, Streetwear"'), 'styleTags')}
-        <div class="grid2">
-          <div class="field"><label for="price">Price</label><div class="money"><input type="text" id="price" name="price" inputmode="decimal" value="${f.price ?? ''}" placeholder="0.00"></div>
-            <div id="rulehint" class="small muted"></div>
-            <div id="pricehint" class="small muted"></div></div>
-          ${field('Source (optional)', input('source', f.source, 'placeholder="Who it came from"'), 'source')}
-        </div>
-        <div class="field"><label for="mq">Check what it sells for</label>
-          <input type="search" id="mq" placeholder="Pick a category and brand first">
-          <div class="btns market" id="market"></div></div>
+        ${field('Source (optional)', input('source', f.source, 'placeholder="Who it came from"'), 'source')}
         ${field('Notes', `<textarea id="notes" name="notes" rows="2">${esc(f.notes)}</textarea>`, 'notes')}
       </div>
 
@@ -405,18 +421,42 @@ async function itemScreen(id) {
     $('#pricehint').innerHTML = parts.join('<br>');
   };
 
-  // --- rule-based price (fills the price automatically until you type your own) ---
+  // --- price: sold comps (best) > price rules (fallback); a price you type always wins ---
+  const setPrice = (v, source) => { f.price = v; f.priceSource = source; form.elements.price.value = v.toFixed(2); };
   const drawRule = () => {
+    const rec = compPrice(f);
     const rp = rulePrice(f);
-    if (!rp) { $('#rulehint').innerHTML = ''; return; }
-    if (!f.priceSource || f.priceSource === 'rule') {
-      f.price = rp.price; f.priceSource = 'rule';
-      form.elements.price.value = rp.price.toFixed(2);
+    if (rec && f.priceSource !== 'manual') setPrice(rec.price, 'comps');
+    else if (!rec && rp && (!f.priceSource || f.priceSource === 'rule' || f.priceSource === 'comps')) setPrice(rp.price, 'rule');
+
+    // Recommendation card
+    if (rec) {
+      const str = rec.str == null ? '' : rec.str === Infinity ? ' · nothing else listed' : ` · sell-through ${Math.round(rec.str * 100)}%`;
+      $('#recbox').innerHTML = `
+        <div class="rec">
+          <div class="rec-top"><span>Recommended price</span><b>${money(rec.price)}</b></div>
+          <div class="rec-line"><span class="badge ${rec.demand.pct >= 0.55 ? 'ok' : rec.demand.pct >= 0.42 ? 'warn' : 'bad'}">${esc(rec.demand.name)}</span>${str}</div>
+          <div class="rec-line">${esc(rec.demand.note)}</div>
+          <div class="rec-line muted">Sold ${money(rec.low)} – ${money(rec.high)}, middle ${money(rec.middle)} · ${rec.count} sold price${rec.count === 1 ? '' : 's'}${rec.trimmed ? ` (${rec.trimmed} outliers ignored)` : ''} · ${rec.confidence} confidence${rec.count < 5 ? ': add 5+ prices for a better estimate' : ''}</div>
+          ${rec.condMult !== 1 ? `<div class="rec-line muted">Adjusted ${rec.condMult > 1 ? '+' : ''}${Math.round((rec.condMult - 1) * 100)}% for ${esc(f.condition)} condition.</div>` : ''}
+          <div class="rec-line muted">Selling online where buyers make offers? List at about ${money(rec.offerPrice)} so you land near ${money(rec.price)}.</div>
+          ${f.priceSource === 'manual' ? `<button type="button" class="linkbtn" id="userec">Use ${money(rec.price)}</button>` : ''}
+        </div>`;
+      $('#userec')?.addEventListener('click', () => { setPrice(rec.price, 'comps'); drawRule(); });
+    } else {
+      $('#recbox').innerHTML = '';
     }
-    const using = f.priceSource === 'rule';
-    $('#rulehint').innerHTML = `Price rules: <b>${money(rp.price)}</b> <span class="steps">(${esc(rp.steps.join(' · '))})</span>`
-      + (using ? '' : ` <button type="button" class="linkbtn" id="userule">Use ${money(rp.price)}</button>`);
-    $('#userule')?.addEventListener('click', () => { f.priceSource = 'rule'; drawRule(); });
+
+    // Small explanation under the price box
+    let hint = '';
+    if (f.priceSource === 'comps') hint = 'Using the recommended price from sold listings.';
+    else if (rp) {
+      hint = `Price rules: <b>${money(rp.price)}</b> <span class="steps">(${esc(rp.steps.join(' · '))})</span>`;
+      if (f.priceSource === 'rule') hint += ' · Enter sold prices above for a market-based price.';
+      else if (!rec) hint += ` <button type="button" class="linkbtn" id="userule">Use ${money(rp.price)}</button>`;
+    }
+    $('#rulehint').innerHTML = hint;
+    $('#userule')?.addEventListener('click', () => { setPrice(rp.price, 'rule'); drawRule(); });
   };
 
   // --- links to sold listings ---
@@ -425,7 +465,7 @@ async function itemScreen(id) {
     const mq = $('#mq');
     if (!mqEdited) mq.value = searchQuery(f);
     const q = mq.value.trim();
-    $('#market').innerHTML = q ? linkButtons(marketLinks(q)) : '';
+    $('#market').innerHTML = q ? linkButtons(marketLinks(q, f)) : '';
   };
   $('#mq').addEventListener('input', () => { mqEdited = true; drawMarket(); });
 
@@ -442,15 +482,30 @@ async function itemScreen(id) {
   drawPhotos();
   redrawAll();
 
-  // --- search by photo (share sheet -> Google app / Lens) ---
-  $('#lens').addEventListener('click', async () => {
+  // --- Google Lens: open the Google app's Lens camera; fall back to Lens on the web ---
+  $('#lens').addEventListener('click', () => {
+    const isApple = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document;
+    if (!isApple) { window.open('https://lens.google.com/', '_blank', 'noopener'); return; }
+    let left = false;
+    const onHide = () => { left = true; };
+    document.addEventListener('visibilitychange', onHide, { once: true });
+    location.href = 'googleapp://lens';
+    setTimeout(() => {
+      document.removeEventListener('visibilitychange', onHide);
+      if (!left && !document.hidden) {
+        toast('Google app not found. Opening Lens in Safari.', 2500);
+        window.open('https://lens.google.com/', '_blank', 'noopener');
+      }
+    }, 1500);
+  });
+  // Share the photo (e.g. to the Google app, or "Save Image" to Photos so Lens can pick it).
+  $('#sharephoto').addEventListener('click', async () => {
     if (!f.photos.length) { toast('Add a photo first'); return; }
     const file = new File([f.photos[0]], 'item.jpg', { type: 'image/jpeg' });
     if (navigator.canShare?.({ files: [file] })) {
-      toast('Choose the Google app to search with Lens', 2500);
       try { await navigator.share({ files: [file] }); } catch {}
     } else {
-      window.open('https://lens.google.com/', '_blank', 'noopener');
+      toast('Sharing photos is not supported in this browser');
     }
   });
 
@@ -475,7 +530,7 @@ async function itemScreen(id) {
     if (!c) return;
     const group = c.parentElement;
     const v = c.dataset.v;
-    if (group.dataset.fill) { form.elements[group.dataset.fill].value = v; f[group.dataset.fill] = v; return; }
+    if (group.dataset.fill) { form.elements[group.dataset.fill].value = v; f[group.dataset.fill] = v; refreshDerived(); return; }
     const name = group.dataset.name;
     const toggled = group.querySelector('.chip.on') === c ? '' : v; // tap again to clear
     if (name === 'department') {
@@ -507,7 +562,8 @@ async function itemScreen(id) {
     else if (name === 'styleTags') f.styleTags = value.split(',').map((t) => t.trim()).filter(Boolean);
     else if (name === 'price') { f.priceSource = value.trim() ? 'manual' : ''; drawRule(); return; }
     else f[name] = value;
-    if (name === 'brand') refreshDerived();
+    if (name === 'brand' || name === 'size') refreshDerived();
+    else if (['comps', 'soldCount', 'activeCount'].includes(name)) drawRule();
   });
 
   // --- AI (optional) ---

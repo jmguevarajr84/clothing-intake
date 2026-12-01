@@ -73,19 +73,80 @@ const DEPT_WORD = { Men: 'mens', Women: 'womens', Boys: 'boys', Girls: 'girls', 
 export function searchQuery(item) {
   const path = item.path || [];
   const kind = path.length > 1 ? path.slice(1).join(' ') : path[0] || '';
-  return [item.brand, DEPT_WORD[item.department] ?? '', kind]
+  return [item.brand, DEPT_WORD[item.department] ?? '', kind, item.size]
     .filter(Boolean).join(' ').replace(/\s*\/\s*/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function marketLinks(q) {
+// eBay condition filter: 1000 = New with tags, 1500 = New other, 3000 = Pre-owned
+const EBAY_COND = { 'New with tags': '1000', 'New without tags': '1500' };
+
+export function marketLinks(q, item = {}) {
   const e = encodeURIComponent(q);
+  const cond = item.condition ? `&LH_ItemCondition=${EBAY_COND[item.condition] || '3000'}` : '';
   return [
-    { name: 'eBay sold', url: `https://www.ebay.com/sch/i.html?_nkw=${e}&LH_Sold=1&LH_Complete=1` },
+    { name: 'eBay sold (90 days)', url: `https://www.ebay.com/sch/i.html?_nkw=${e}&LH_Sold=1&LH_Complete=1${cond}` },
+    { name: 'eBay for sale now', url: `https://www.ebay.com/sch/i.html?_nkw=${e}${cond}` },
     { name: 'Poshmark sold', url: `https://poshmark.com/search?query=${e}&availability=sold_out` },
     { name: 'Mercari', url: `https://www.mercari.com/search/?keyword=${e}` },
     { name: 'Depop', url: `https://www.depop.com/search/?q=${e}` },
     { name: 'Google Shopping', url: `https://www.google.com/search?tbm=shop&q=${e}` },
   ];
+}
+
+// ---------- Recommended price from sold comps ----------
+// Comps on resale sites are mostly Good/Excellent pre-owned; adjust for this item's condition.
+// (If you filtered the search by condition already, these still nudge within that range.)
+export const COMP_CONDITION = { 'New with tags': 1.2, 'New without tags': 1.1, 'Excellent': 1.05, 'Good': 1, 'Fair': 0.8, 'Poor': 0.55 };
+
+export const parseComps = (s) => (String(s ?? '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((n) => n > 0 && n < 100000);
+
+function percentile(sorted, p) {
+  const i = (sorted.length - 1) * p;
+  const lo = Math.floor(i);
+  const hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+
+// Demand from eBay counts: sell-through = sold in last 90 days / listed now.
+// Pick the point in the sold-price range that should sell within ~3 months:
+// hot items can be priced above the middle; crowded ones a bit below it.
+const DEMAND = [
+  { min: 1, name: 'High demand', pct: 0.65, note: 'Sells fast, so it can be priced above the middle and still sell within 3 months.' },
+  { min: 0.5, name: 'Good demand', pct: 0.55, note: 'Steady sales; priced just above the middle.' },
+  { min: 0.25, name: 'Slow', pct: 0.42, note: 'More listings than buyers; priced a bit under the middle so it sells within about 3 months.' },
+  { min: 0, name: 'Very slow', pct: 0.3, note: 'Lots of competition; priced to move within about 3 months instead of sitting.' },
+];
+
+export function compPrice(item, rules = getRules()) {
+  const all = parseComps(item.comps).sort((a, b) => a - b);
+  if (!all.length) return null;
+  // Drop the extreme ends once there are enough comps (damaged items, bundles, typos).
+  const trim = all.length >= 5 ? Math.max(1, Math.floor(all.length * 0.1)) : 0;
+  const used = trim ? all.slice(trim, all.length - trim) : all;
+
+  const sold = parseFloat(item.soldCount);
+  const active = parseFloat(item.activeCount);
+  let demand = { name: 'Demand unknown', pct: 0.5, note: 'Priced at the middle of sold prices. Add the sold / for-sale counts for a sharper price.' };
+  let str = null;
+  if (sold >= 0 && active > 0) {
+    str = sold / active;
+    demand = DEMAND.find((d) => str >= d.min);
+  } else if (sold > 0 && active === 0) {
+    str = Infinity;
+    demand = DEMAND[0];
+  }
+
+  const middle = percentile(used, 0.5);
+  const target = percentile(used, demand.pct);
+  const condMult = COMP_CONDITION[item.condition] ?? 1;
+  const price = roundPrice(target * condMult, rules.rounding);
+  const confidence = all.length >= 8 ? 'High' : all.length >= 4 ? 'Medium' : 'Low';
+
+  return {
+    price, middle, low: used[0], high: used[used.length - 1], count: all.length, trimmed: all.length - used.length,
+    str, demand, condMult, confidence,
+    offerPrice: roundPrice(price * 1.15, rules.rounding), // if listing online where buyers make offers
+  };
 }
 
 export function barcodeLinks(code) {
