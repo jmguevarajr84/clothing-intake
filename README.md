@@ -1,59 +1,47 @@
 # Clothing Intake
 
-An app for logging used clothing as it comes in. It runs on iPhone and iPad and works offline. Once you add it to the Home Screen, it opens full screen like a native app.
+Take a photo of a piece of used clothing. AI fills in the details and an online resale price, and the app prints a price label with a QR code. It runs on iPhone and iPad (Safari → Share → **Add to Home Screen**).
 
-## What it does
+Live site: https://jmguevarajr84.github.io/clothing-intake/
 
-- **Intakes**: one per bag, box or person (donation, consignment or purchase), with contact details and notes.
-- **Items**: photos taken with the camera, department, category, brand (suggests brands you've entered before), size (quick-pick chips that change for shoes and kids' sizes), color, material, condition, accept/reject decision, price, quantity and notes.
-- **Automatic SKUs**: `UC-00001`, `UC-00002`, … You can change the prefix and next number in Settings.
-- **Save & add another**: logs piece after piece quickly. The department carries over to the next item.
-- **Search**: finds intakes and items by name, SKU, brand, color or size.
-- **Export**: a CSV per intake or for everything. On iOS it opens the share sheet, so you can send it to Files, Mail, AirDrop and so on.
-- **Backup/restore**: a JSON file that includes the photos.
+## How it works
 
-All data is stored **on the device** (IndexedDB). Nothing is sent to a server.
+1. **+ New item**, then take or add photos (include the brand and size tags if you can).
+2. **✨ Fill in from photo**: Claude (Anthropic's AI) reads the photos and fills in:
+   - the category path, e.g. **Men › Shirts & Tops › Polo › Short sleeve**
+   - brand, size, size type, color, pattern, material, condition, flaws
+   - extra style fields for that category (neckline and fit for shirts; wash, rise, waist and inseam for jeans; heel height for heels; …)
+   - a listing title, a description and style tags
+   - an **online resale price** with a typical range (optionally checked against live listings online)
+3. Review and adjust anything, then tap **Save & print label**. The label shows the title, size, price and SKU, plus a **QR code containing all the details**.
 
-## Project layout
+Everything can also be filled in by hand, with no AI needed.
+
+## Setup for AI
+
+The AI needs an Anthropic API key:
+1. Create an account at https://console.anthropic.com and add some credit under Billing.
+2. Go to **API Keys** → **Create Key** and copy it.
+3. In the app: **Settings** → paste it under **Anthropic API key** → **Save settings**.
+
+The key is stored only on that device. Each photo analysis costs roughly 5–10¢, a little more with the online price check turned on.
+
+## Files
 
 ```
 index.html             app shell
-styles.css             mobile-first styles (light and dark mode)
-app.js                 all app logic: storage, screens, router
-sw.js                  service worker (offline support)
-manifest.webmanifest   lets you install it to the Home Screen
-icons/                 app icons (regenerate with scripts/make-icons.ps1)
+app.js                 screens, storage, labels/QR
+taxonomy.js            category tree + per-category fields (edit this to customize)
+ai.js                  the Claude call (photo -> listing JSON)
+styles.css             styles, including the print layout for labels
+sw.js                  offline support. Bump CACHE after changing files.
+vendor/qrcode.mjs      QR code generator (MIT, Kazuhiko Arase)
 ```
 
-There's no build step and there are no dependencies. To change the categories, conditions or size lists, edit the lists at the top of `app.js`.
+## Customizing categories
 
-## Try it on your iPhone/iPad (same Wi-Fi as this PC)
+Open `taxonomy.js`. Each category is a node with optional `children` (the next level of choices), `attrs` (extra fields shown for it and everything below it) and `only` (limit it to certain departments). The AI automatically uses whatever tree you define.
 
-```powershell
-.\scripts\serve.ps1
-```
+## Data
 
-Then open the `http://192.168.x.x:8080` address it prints in Safari on your phone. The app works over this connection. Offline mode and installing to the Home Screen need HTTPS (see below).
-
-If your phone can't connect, allow Python through Windows Firewall when prompted, on private networks.
-
-## Put it on the internet (HTTPS) to install it
-
-Any static host works. The easiest options:
-
-1. **Netlify Drop**: go to https://app.netlify.com/drop and drag the `clothing-intake` folder onto the page. You get an `https://…netlify.app` link.
-2. **GitHub Pages**: push this folder to a GitHub repo, then go to Settings → Pages → Deploy from branch.
-
-Then on the iPhone or iPad: open the link in **Safari** → **Share** → **Add to Home Screen**.
-
-> Install it to the Home Screen. Safari can clear storage for websites you haven't visited in a while; Home Screen apps are exempt. Use **Settings → Back up** regularly anyway.
-
-## Updating the app
-
-After you change any file, bump `CACHE` in `sw.js` (for example `intake-v2`) so installed copies pick up the new version. They update the next time the app is opened twice.
-
-## Possible next steps
-
-- Sync across devices or with a team (needs a backend such as Supabase or Firebase)
-- Print price tags or barcode labels
-- Consignor payout tracking and signed intake receipts
+Items are stored on the device (IndexedDB). Use **Settings → Back up** regularly; the backup includes photos but never the API key. **Export spreadsheet (CSV)** gives you every field for Excel or Google Sheets.
