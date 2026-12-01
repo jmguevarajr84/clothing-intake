@@ -224,3 +224,18 @@ textarea { min-height: 88px; resize: vertical; }
   .labelwrap { padding: 0; border: 0; background: none; display: block; }
   .tag { border: 0; }
 }
+
+/* ---------- v3: free lookups & price rules ---------- */
+.searchrow { display: flex; gap: 8px; margin-bottom: 16px; }
+.searchrow input { flex: 1; }
+.searchrow .btn { flex-shrink: 0; }
+.tools { margin-top: 12px; }
+.btn.sm { min-height: 40px; padding: 8px 12px; font-size: 14px; flex: 0 1 auto !important; }
+.market { margin-top: 10px; gap: 8px; }
+.upc { margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--accent-soft); }
+.upc .market { margin-top: 8px; }
+#rulehint { margin-top: 6px; }
+#rulehint:empty, #pricehint:empty { display: none; }
+#rulehint .steps { opacity: .8; }
+.rulegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.rulegrid label { font-size: 14px; font-weight: 600; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }

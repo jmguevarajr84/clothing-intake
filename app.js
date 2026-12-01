@@ -4,6 +4,34 @@ import {
   DEPARTMENTS, ATTRS, SIZE_TYPES, PATTERNS, CONDITIONS, SIZE_PICKS, childrenAt, attrsFor, cleanPath,
 } from './taxonomy.js';
 import qrcode from './vendor/qrcode.mjs';
+import {
+  getRules, saveRules, resetRules, rulePrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
+} from './pricing.js';
+
+// ---------- Barcode / QR reading (loaded on first use) ----------
+let zxingReady;
+function loadDecoder() {
+  return (zxingReady ??= new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'vendor/zxing-reader.js';
+    sc.onload = () => {
+      window.ZXingWASM.prepareZXingModule({
+        overrides: {
+          locateFile: (path, prefix) => (path.endsWith('.wasm') ? new URL('vendor/zxing_reader.wasm', location.href).href : prefix + path),
+        },
+      });
+      res(window.ZXingWASM);
+    };
+    sc.onerror = () => { zxingReady = null; rej(new Error('Could not load the barcode reader')); };
+    document.head.append(sc);
+  }));
+}
+async function readCode(file) {
+  const Z = await loadDecoder();
+  const results = await Z.readBarcodes(file, { tryHarder: true, tryRotate: true, maxNumberOfSymbols: 1 });
+  return results.find((r) => r.isValid)?.text || null;
+}
+const linkButtons = (links) => links.map((l) => `<a class="btn sm" href="${l.url}" target="_blank" rel="noopener">${esc(l.name)} ↗</a>`).join('');
 
 // ---------- Tiny helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -145,11 +173,11 @@ async function saveFile(name, blob) {
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 function toCSV(items) {
   const head = ['SKU', 'Title', 'Department', 'Category', 'Type', 'Style', 'Full category', 'Brand', 'Size', 'Size type', 'Color', 'Secondary color',
-    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created'];
+    'Pattern', 'Material', 'Condition', 'Details', 'Style tags', 'Flaws', 'Price', 'Price low', 'Price high', 'Description', 'Source', 'Notes', 'Photos', 'Created', 'Barcode'];
   const rows = items.sort((a, b) => a.createdAt - b.createdAt).map((p) => [
     p.sku, p.title, p.department, p.path?.[0], p.path?.[1], p.path?.slice(2).join(' > '), pathText(p), p.brand, p.size, p.sizeType, p.color, p.color2,
     p.pattern, p.material, p.condition, attrText(p), (p.styleTags || []).join(', '), p.flaws, p.price ?? '', p.priceLow ?? '', p.priceHigh ?? '',
-    p.description, p.source, p.notes, (p.photos || []).length, new Date(p.createdAt).toLocaleString(),
+    p.description, p.source, p.notes, (p.photos || []).length, new Date(p.createdAt).toLocaleString(), p.upc ? `="${p.upc}"` : '',
   ]);
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
@@ -184,16 +212,17 @@ async function home() {
   const items = (await getAll()).sort((a, b) => b.createdAt - a.createdAt);
   const today = new Date().toDateString();
   const total = items.reduce((n, p) => n + (p.price || 0), 0);
-  const noKey = !settings.get().apiKey;
 
   view.innerHTML = `
-    ${noKey ? `<a class="card notice" href="#/settings"><b>AI pricing is off.</b> Add your Anthropic API key in Settings to fill items in from a photo. You can still add items by hand.</a>` : ''}
     <div class="stats">
       <div class="stat"><b>${items.filter((p) => new Date(p.createdAt).toDateString() === today).length}</b><span>Added today</span></div>
       <div class="stat"><b>${items.length}</b><span>Items</span></div>
       <div class="stat"><b>${money(total) || '$0.00'}</b><span>Total value</span></div>
     </div>
-    <input type="search" id="q" class="search" placeholder="Search title, SKU, brand, size, color…" autocomplete="off">
+    <div class="searchrow">
+      <input type="search" id="q" placeholder="Search title, SKU, brand, size, color…" autocomplete="off">
+      <label class="btn" title="Scan a price label">▥ Scan<input type="file" id="scanlabel" accept="image/*" capture="environment" hidden></label>
+    </div>
     <div id="results"></div>
     <a class="fab" href="#/new">+ New item</a>`;
 
@@ -210,6 +239,23 @@ async function home() {
   };
   draw('');
   $('#q').addEventListener('input', (e) => draw(e.target.value));
+
+  // Scan one of our labels (QR) or a tag barcode to find an item.
+  $('#scanlabel').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    toast('Reading code…');
+    let text = null;
+    try { text = await readCode(file); } catch (err) { console.error(err); }
+    if (!text) { toast("Couldn't read a code. Try a closer, sharper photo.", 3000); return; }
+    const sku = text.match(/SKU:\s*(\S+)/)?.[1];
+    const hit = items.find((p) => (sku && p.sku === sku) || p.upc === text.trim());
+    if (hit) { location.hash = `#/item/${hit.id}`; return; }
+    $('#q').value = sku || text.trim();
+    draw($('#q').value);
+    toast('No saved item with that code', 2500);
+  });
 }
 
 async function itemScreen(id) {
@@ -221,13 +267,21 @@ async function itemScreen(id) {
   };
   f.attrs ||= {};
   f.path ||= [];
+  if (f.price != null && !f.priceSource) f.priceSource = 'manual'; // keep prices saved before price rules existed
   setBar(existing ? existing.sku : 'New item', existing ? '#/' : '#/');
 
   view.innerHTML = `
     <form id="f" autocomplete="off">
       <div class="card">
         <div class="photos" id="photos"></div>
-        <button type="button" class="btn ai block" id="analyze">✨ Fill in from photo</button>
+        <div class="btns tools">
+          <button type="button" class="btn" id="lens">🔍 Search by photo</button>
+          <label class="btn">▥ Scan tag barcode<input type="file" id="scanupc" accept="image/*" capture="environment" hidden></label>
+        </div>
+        <div id="upcbox"></div>
+        ${s.apiKey
+    ? `<button type="button" class="btn ai block" id="analyze">✨ Fill in with AI</button>`
+    : `<p class="small muted" style="margin:12px 0 0">Optional: add an AI key in <a href="#/settings">Settings</a> to fill everything in from the photo automatically.</p>`}
         <div id="aistatus" class="small muted"></div>
       </div>
 
@@ -265,9 +319,13 @@ async function itemScreen(id) {
         ${field('Style tags', input('styleTags', (f.styleTags || []).join(', '), 'placeholder="e.g. Vintage, Y2K, Streetwear"'), 'styleTags')}
         <div class="grid2">
           <div class="field"><label for="price">Price</label><div class="money"><input type="text" id="price" name="price" inputmode="decimal" value="${f.price ?? ''}" placeholder="0.00"></div>
+            <div id="rulehint" class="small muted"></div>
             <div id="pricehint" class="small muted"></div></div>
           ${field('Source (optional)', input('source', f.source, 'placeholder="Who it came from"'), 'source')}
         </div>
+        <div class="field"><label for="mq">Check what it sells for</label>
+          <input type="search" id="mq" placeholder="Pick a category and brand first">
+          <div class="btns market" id="market"></div></div>
         ${field('Notes', `<textarea id="notes" name="notes" rows="2">${esc(f.notes)}</textarea>`, 'notes')}
       </div>
 
@@ -286,7 +344,7 @@ async function itemScreen(id) {
     $('#photos').innerHTML =
       f.photos.map((p, i) => `<div class="photo"><img src="${objURL(p)}" alt="Photo ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove photo">×</button></div>`).join('') +
       `<label class="addphoto">📷<br>${f.photos.length ? 'Add more' : 'Take / add photo'}<input type="file" accept="image/*" multiple></label>`;
-    $('#analyze').disabled = !f.photos.length;
+    if ($('#analyze')) $('#analyze').disabled = !f.photos.length;
   };
   $('#photos').addEventListener('click', (e) => {
     const rm = e.target.closest('[data-rm]');
@@ -347,9 +405,69 @@ async function itemScreen(id) {
     $('#pricehint').innerHTML = parts.join('<br>');
   };
 
-  const redrawAll = () => { drawCategory(); drawAttrs(); drawSizes(); drawPriceHint(); };
+  // --- rule-based price (fills the price automatically until you type your own) ---
+  const drawRule = () => {
+    const rp = rulePrice(f);
+    if (!rp) { $('#rulehint').innerHTML = ''; return; }
+    if (!f.priceSource || f.priceSource === 'rule') {
+      f.price = rp.price; f.priceSource = 'rule';
+      form.elements.price.value = rp.price.toFixed(2);
+    }
+    const using = f.priceSource === 'rule';
+    $('#rulehint').innerHTML = `Price rules: <b>${money(rp.price)}</b> <span class="steps">(${esc(rp.steps.join(' · '))})</span>`
+      + (using ? '' : ` <button type="button" class="linkbtn" id="userule">Use ${money(rp.price)}</button>`);
+    $('#userule')?.addEventListener('click', () => { f.priceSource = 'rule'; drawRule(); });
+  };
+
+  // --- links to sold listings ---
+  let mqEdited = false;
+  const drawMarket = () => {
+    const mq = $('#mq');
+    if (!mqEdited) mq.value = searchQuery(f);
+    const q = mq.value.trim();
+    $('#market').innerHTML = q ? linkButtons(marketLinks(q)) : '';
+  };
+  $('#mq').addEventListener('input', () => { mqEdited = true; drawMarket(); });
+
+  const drawUpc = () => {
+    $('#upcbox').innerHTML = f.upc
+      ? `<div class="upc"><div>Barcode <b>${esc(f.upc)}</b> <button type="button" class="linkbtn" id="clearupc">Remove</button></div>
+         <div class="btns market">${linkButtons(barcodeLinks(f.upc))}</div></div>`
+      : '';
+    $('#clearupc')?.addEventListener('click', () => { f.upc = ''; drawUpc(); });
+  };
+
+  const refreshDerived = () => { drawRule(); drawMarket(); };
+  const redrawAll = () => { drawCategory(); drawAttrs(); drawSizes(); drawPriceHint(); drawUpc(); refreshDerived(); };
   drawPhotos();
   redrawAll();
+
+  // --- search by photo (share sheet -> Google app / Lens) ---
+  $('#lens').addEventListener('click', async () => {
+    if (!f.photos.length) { toast('Add a photo first'); return; }
+    const file = new File([f.photos[0]], 'item.jpg', { type: 'image/jpeg' });
+    if (navigator.canShare?.({ files: [file] })) {
+      toast('Choose the Google app to search with Lens', 2500);
+      try { await navigator.share({ files: [file] }); } catch {}
+    } else {
+      window.open('https://lens.google.com/', '_blank', 'noopener');
+    }
+  });
+
+  // --- scan the barcode on a store tag ---
+  $('#scanupc').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    toast('Reading barcode…');
+    let code = null;
+    try { code = await readCode(file); } catch (err) { console.error(err); }
+    if (!code) code = prompt("Couldn't read a barcode from that photo. Type the numbers under the barcode instead (or tap Cancel):")?.replace(/\D/g, '') || null;
+    if (!code) return;
+    f.upc = code;
+    drawUpc();
+    toast(`Barcode ${code}`);
+  });
 
   // --- chip taps ---
   form.addEventListener('click', (e) => {
@@ -378,6 +496,7 @@ async function itemScreen(id) {
       f[name] = toggled;
       group.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c && !!toggled));
     }
+    refreshDerived();
   });
 
   // --- typing ---
@@ -386,11 +505,13 @@ async function itemScreen(id) {
     if (!name || e.target.type === 'file') return;
     if (name.startsWith('attr:')) f.attrs[name.slice(5)] = value;
     else if (name === 'styleTags') f.styleTags = value.split(',').map((t) => t.trim()).filter(Boolean);
+    else if (name === 'price') { f.priceSource = value.trim() ? 'manual' : ''; drawRule(); return; }
     else f[name] = value;
+    if (name === 'brand') refreshDerived();
   });
 
-  // --- AI ---
-  $('#analyze').addEventListener('click', async () => {
+  // --- AI (optional) ---
+  $('#analyze')?.addEventListener('click', async () => {
     const cur = settings.get();
     if (!cur.apiKey) {
       if (confirm('AI needs an Anthropic API key. Open Settings to add one?')) location.hash = '#/settings';
@@ -419,7 +540,7 @@ async function itemScreen(id) {
       $('#aistatus').innerHTML = `<span class="err">${esc(err.message)}</span>`;
     } finally {
       btn.disabled = !f.photos.length;
-      btn.innerHTML = '✨ Fill in from photo';
+      btn.innerHTML = '✨ Fill in with AI';
     }
   });
 
@@ -474,7 +595,7 @@ function applyAI(f, r) {
   set('material', r.material); set('condition', r.condition); set('flaws', r.flaws);
   set('title', r.title?.slice(0, 80)); set('description', r.description);
   if (r.style_tags?.length) f.styleTags = r.style_tags.slice(0, 6);
-  if (r.price_suggested > 0) f.price = Math.round(r.price_suggested * 100) / 100;
+  if (r.price_suggested > 0) { f.price = Math.round(r.price_suggested * 100) / 100; f.priceSource = 'ai'; }
   if (r.price_low >= 0 && r.price_high > 0) { f.priceLow = r.price_low; f.priceHigh = r.price_high; }
   set('priceNotes', r.price_notes);
   f.aiAt = Date.now();
@@ -522,7 +643,13 @@ async function settingsScreen() {
   } catch {}
   view.innerHTML = `
     <form id="f" autocomplete="off">
-      <div class="section-title">AI (photo → details & price)</div>
+      <div class="section-title">Pricing</div>
+      <div class="card">
+        <p class="small muted" style="margin-top:0">Price rules fill in a starting price automatically from the category, brand and condition. No AI needed.</p>
+        <a class="btn block" href="#/rules">Edit price rules</a>
+      </div>
+
+      <div class="section-title">AI (optional: photo → details & price)</div>
       <div class="card">
         <div class="field"><label for="apiKey">Anthropic API key</label>
           <div class="keyrow"><input type="password" id="apiKey" name="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocapitalize="off" spellcheck="false">
@@ -593,7 +720,7 @@ async function settingsScreen() {
     const items = await getAll();
     for (const p of items) p.photos = await Promise.all((p.photos || []).map(blobToDataURL));
     const { apiKey, ...safeSettings } = settings.get(); // never put the API key in a backup file
-    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, items });
+    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, priceRules: getRules(), items });
     saveFile(`clothing-backup-${stamp()}.json`, new Blob([json], { type: 'application/json' }));
   };
   $('#restore').onchange = async (e) => {
@@ -606,6 +733,7 @@ async function settingsScreen() {
       for (const p of data.items) { p.photos = await Promise.all((p.photos || []).map(dataURLToBlob)); await put(p); }
       const cur = settings.get();
       if ((data.settings?.next || 0) > cur.next) settings.set({ ...cur, next: data.settings.next });
+      if (data.priceRules) saveRules(data.priceRules);
       toast('Backup restored');
       location.hash = '#/';
     } catch (err) {
@@ -621,6 +749,77 @@ async function settingsScreen() {
   };
 }
 
+function rulesScreen() {
+  setBar('Price rules', '#/settings');
+  const r = getRules();
+  const numIn = (name, v, step = '1') => `<input type="number" name="${name}" value="${v}" step="${step}" min="0" inputmode="decimal">`;
+  view.innerHTML = `
+    <form id="f" autocomplete="off">
+      <p class="small muted">Price = <b>category starting price</b> × <b>brand tier</b> × <b>condition</b> (× kids factor), then rounded.
+        Example: Shirts $10 × Mid brand 1.5 × Good 0.8 = <b>$12</b>.</p>
+
+      <div class="section-title">Starting price by category</div>
+      <div class="card rulegrid">
+        ${TOP_CATEGORIES.map((c) => `<label>${esc(c)}<div class="money">${numIn(`base:${c}`, r.base[c] ?? 0, '0.5')}</div></label>`).join('')}
+      </div>
+
+      <div class="section-title">Brand tiers</div>
+      ${r.tiers.map((t, i) => `
+        <div class="card">
+          <div class="grid2">
+            ${field('Tier name', `<input type="text" name="tname:${i}" value="${esc(t.name)}">`)}
+            ${field('Multiply price by', numIn(`tmult:${i}`, t.mult, '0.05'))}
+          </div>
+          ${field('Brands (separate with commas)', `<textarea name="tbrands:${i}" rows="3">${esc(t.brands)}</textarea>`)}
+        </div>`).join('')}
+      <p class="small muted">Brands not in any list use the starting price as is. The first matching tier wins.</p>
+
+      <div class="section-title">Condition</div>
+      <div class="card rulegrid">
+        ${Object.keys(DEFAULT_RULES.condition).map((c) => `<label>${esc(c)} ×${numIn(`cond:${c}`, r.condition[c], '0.05')}</label>`).join('')}
+        <label>Kids &amp; baby ×${numIn('kids', r.kids, '0.05')}</label>
+      </div>
+
+      <div class="section-title">Rounding</div>
+      <div class="card">
+        <div class="chips" data-name="rounding">
+          ${[['whole', 'Whole dollars ($12)'], ['99', 'Ends in .99 ($11.99)'], ['half', 'Nearest 50¢ ($12.50)']]
+    .map(([k, l]) => `<button type="button" class="chip${r.rounding === k ? ' on' : ''}" data-v="${k}">${l}</button>`).join('')}
+        </div>
+      </div>
+
+      <div class="btns" style="margin-top:16px"><button type="button" class="btn" id="reset">Reset to defaults</button></div>
+      <div class="savebar"><div class="btns"><button class="btn primary" type="submit">Save price rules</button></div></div>
+    </form>`;
+
+  const form = $('#f');
+  let rounding = r.rounding;
+  form.addEventListener('click', (e) => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    rounding = c.dataset.v;
+    c.parentElement.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(form));
+    const num = (v, fallback) => { const n = parseFloat(v); return isNaN(n) ? fallback : n; };
+    const next = { base: {}, tiers: [], condition: {}, kids: num(d.kids, 1), rounding };
+    TOP_CATEGORIES.forEach((c) => { next.base[c] = num(d[`base:${c}`], 0); });
+    Object.keys(DEFAULT_RULES.condition).forEach((c) => { next.condition[c] = num(d[`cond:${c}`], 1); });
+    r.tiers.forEach((t, i) => next.tiers.push({ name: d[`tname:${i}`].trim() || t.name, mult: num(d[`tmult:${i}`], 1), brands: d[`tbrands:${i}`] }));
+    saveRules(next);
+    toast('Price rules saved');
+    location.hash = '#/settings';
+  });
+  $('#reset').onclick = () => {
+    if (!confirm('Reset all price rules to the defaults?')) return;
+    resetRules();
+    toast('Price rules reset');
+    rulesScreen();
+  };
+}
+
 function notFound() {
   setBar('Not found', '#/');
   view.innerHTML = `<div class="empty">That item doesn't exist anymore. <a href="#/">Go home</a></div>`;
@@ -633,6 +832,7 @@ const routes = [
   [/^#\/item\/([^/]+)$/, (id) => itemScreen(id)],
   [/^#\/label\/([^/]+)$/, (id) => labelScreen(id)],
   [/^#\/settings$/, () => settingsScreen()],
+  [/^#\/rules$/, () => rulesScreen()],
 ];
 async function route() {
   releaseUrls();

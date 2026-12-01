@@ -4,7 +4,15 @@ Take a photo of a piece of used clothing. AI fills in the details and an online 
 
 Live site: https://jmguevarajr84.github.io/clothing-intake/
 
-## How it works
+## Free tools (no AI needed)
+
+- **Price rules**: a starting price is filled in automatically from category × brand tier × condition. Edit the rules in Settings → Edit price rules.
+- **Check what it sells for**: one-tap links to eBay *sold* listings, Poshmark sold, Mercari, Depop and Google Shopping, pre-searched for the item.
+- **🔍 Search by photo**: sends the photo to the share menu; choose the Google app to search with Google Lens.
+- **▥ Scan tag barcode**: reads the barcode on store tags (new items) and links to product lookups.
+- **▥ Scan** on the home screen: scan one of your printed labels to jump straight to that item.
+
+## With AI (optional)
 
 1. **+ New item**, then take or add photos (include the brand and size tags if you can).
 2. **✨ Fill in from photo**: Claude (Anthropic's AI) reads the photos and fills in:
