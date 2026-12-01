@@ -1,7 +1,7 @@
 // Offline support: serve the app shell from cache, refresh it in the background.
-const CACHE = 'intake-v4';
+const CACHE = 'intake-v5';
 const ASSETS = [
-  './', 'index.html', 'styles.css', 'app.js', 'taxonomy.js', 'pricing.js', 'ai.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'taxonomy.js', 'pricing.js', 'brands.js', 'ai.js', 'manifest.webmanifest',
   'vendor/qrcode.mjs', 'vendor/zxing-reader.js', 'vendor/zxing_reader.wasm',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];

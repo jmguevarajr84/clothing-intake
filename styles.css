@@ -248,3 +248,19 @@ textarea { min-height: 88px; resize: vertical; }
 .rec-top { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; }
 .rec-top b { font-size: 28px; font-variant-numeric: tabular-nums; }
 .rec-line { font-size: 14px; margin-top: 6px; }
+
+/* ---------- v5: brand suggestions ---------- */
+.ac { position: relative; }
+.ac-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.25); overflow: hidden; max-height: 60vh; overflow-y: auto;
+}
+.ac-item {
+  display: block; width: 100%; text-align: left; appearance: none; border: 0; border-bottom: 1px solid var(--line);
+  background: none; color: var(--ink); font: inherit; font-size: 17px; padding: 12px 14px; min-height: 48px; cursor: pointer;
+}
+.ac-item:last-child { border-bottom: 0; }
+.ac-item:active, .ac-item:hover { background: var(--accent-soft); }
+.ac-item b { color: var(--accent); }
+.ac-add { color: var(--accent); font-weight: 600; }

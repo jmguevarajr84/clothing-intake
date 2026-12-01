@@ -4,6 +4,7 @@ import {
   DEPARTMENTS, ATTRS, SIZE_TYPES, PATTERNS, CONDITIONS, SIZE_PICKS, childrenAt, attrsFor, cleanPath,
 } from './taxonomy.js';
 import qrcode from './vendor/qrcode.mjs';
+import { suggestBrands, isKnownBrand, addCustomBrand, getCustomBrands, setCustomBrands } from './brands.js';
 import {
   getRules, saveRules, resetRules, rulePrice, compPrice, searchQuery, marketLinks, barcodeLinks, TOP_CATEGORIES, DEFAULT_RULES,
 } from './pricing.js';
@@ -294,7 +295,12 @@ async function itemScreen(id) {
       <div class="section-title">Details</div>
       <div class="card">
         <div class="grid2">
-          ${field('Brand', input('brand', f.brand, 'autocapitalize="words"'), 'brand')}
+          <div class="field"><label for="brand">Brand</label>
+            <div class="ac">
+              <input type="text" id="brand" name="brand" value="${esc(f.brand)}" autocapitalize="words" autocomplete="off" autocorrect="off" spellcheck="false"
+                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brandlist">
+              <div class="ac-list" id="brandlist" role="listbox" hidden></div>
+            </div></div>
           <div class="field"><label for="size">Size</label>${input('size', f.size)}<div id="sizepicks"></div></div>
         </div>
         ${field('Size type', chipRow('sizeType', SIZE_TYPES, f.sizeType, 'sm'))}
@@ -481,6 +487,55 @@ async function itemScreen(id) {
   const redrawAll = () => { drawCategory(); drawAttrs(); drawSizes(); drawPriceHint(); drawUpc(); refreshDerived(); };
   drawPhotos();
   redrawAll();
+
+  // --- Brand suggestions while typing ---
+  {
+    const box = $('#brand');
+    const list = $('#brandlist');
+    const close = () => { list.hidden = true; box.setAttribute('aria-expanded', 'false'); };
+    const pick = (name) => {
+      box.value = name;
+      f.brand = name;
+      close();
+      refreshDerived();
+    };
+    const highlight = (name, typed) => {
+      const i = name.toLowerCase().indexOf(typed.toLowerCase());
+      return i < 0 ? esc(name) : `${esc(name.slice(0, i))}<b>${esc(name.slice(i, i + typed.length))}</b>${esc(name.slice(i + typed.length))}`;
+    };
+    const open = () => {
+      const typed = box.value.trim();
+      if (!typed) { close(); return; }
+      const hits = suggestBrands(typed);
+      const exact = isKnownBrand(typed);
+      list.innerHTML = hits.map((b) => `<button type="button" class="ac-item" role="option" data-brand="${esc(b)}">${highlight(b, typed)}</button>`).join('')
+        + (exact || (hits.length && typed.length < 3) ? '' : `<button type="button" class="ac-item ac-add" data-add="1">+ Add “${esc(typed)}” as a new brand</button>`);
+      list.hidden = !list.innerHTML;
+      box.setAttribute('aria-expanded', String(!list.hidden));
+    };
+    box.addEventListener('input', open);
+    box.addEventListener('focus', open);
+    box.addEventListener('blur', () => setTimeout(close, 200));
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') close();
+      if (e.key === 'Enter' && !list.hidden) {
+        e.preventDefault();
+        list.querySelector('.ac-item')?.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      }
+    });
+    // pointerdown fires before the box loses focus, so the tap always registers
+    list.addEventListener('pointerdown', (e) => {
+      const item = e.target.closest('.ac-item');
+      if (!item) return;
+      e.preventDefault();
+      if (item.dataset.add) {
+        const added = addCustomBrand(box.value);
+        if (added) { pick(added); toast(`Added “${added}” to your brands`); }
+      } else {
+        pick(item.dataset.brand);
+      }
+    });
+  }
 
   // --- Google Lens: open the Google app's Lens camera; fall back to Lens on the web ---
   $('#lens').addEventListener('click', () => {
@@ -776,7 +831,7 @@ async function settingsScreen() {
     const items = await getAll();
     for (const p of items) p.photos = await Promise.all((p.photos || []).map(blobToDataURL));
     const { apiKey, ...safeSettings } = settings.get(); // never put the API key in a backup file
-    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, priceRules: getRules(), items });
+    const json = JSON.stringify({ app: 'clothing-intake', version: 2, exportedAt: new Date().toISOString(), settings: safeSettings, priceRules: getRules(), customBrands: getCustomBrands(), items });
     saveFile(`clothing-backup-${stamp()}.json`, new Blob([json], { type: 'application/json' }));
   };
   $('#restore').onchange = async (e) => {
@@ -790,6 +845,7 @@ async function settingsScreen() {
       const cur = settings.get();
       if ((data.settings?.next || 0) > cur.next) settings.set({ ...cur, next: data.settings.next });
       if (data.priceRules) saveRules(data.priceRules);
+      if (Array.isArray(data.customBrands)) setCustomBrands([...new Set([...getCustomBrands(), ...data.customBrands])]);
       toast('Backup restored');
       location.hash = '#/';
     } catch (err) {
