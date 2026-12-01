@@ -264,3 +264,4 @@ textarea { min-height: 88px; resize: vertical; }
 .ac-item:active, .ac-item:hover { background: var(--accent-soft); }
 .ac-item b { color: var(--accent); }
 .ac-add { color: var(--accent); font-weight: 600; }
+.catprompt { text-align: center; color: var(--muted); font-weight: 500; }

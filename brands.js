@@ -36,10 +36,32 @@ Norma Kamali, Nili Lotan, Nasty Gal, Boohoo, Fashion Nova, ASOS, Princess Polly,
 Mini Boden, Tea Collection, Primary, Outdoor Voices, Ten Thousand, Emporio Armani, Cache, Tibi, Banana Republic Factory,
 J.Crew Factory, Gap Kids, Polo by Ralph Lauren, Lauren Ralph Lauren, Tommy Bahama,
 Columbia PFG, Magellan, Cinch, Rock & Roll Cowboy, Panhandle Slim,
+Red Wing Heritage, Thorogood, Danner, Chippewa, Georgia Boot, Rocky, Durango, Tony Lama, Corral, Dan Post,
+Double-H, Irish Setter, Carolina, Caterpillar, CAT, Harley-Davidson, Timberland PRO, Keen Utility, Muck Boot,
+Xtratuf, LaCrosse, Kodiak, Stetson, Boulet, Old Gringo, Twisted X, Belleville, Bates, Justin, Nocona, Laredo,
+Ferrini, Rios of Mercedes, Anderson Bean, Wolverine 1000 Mile, Alden, Grenson, Tricker's, Viberg, Nisolo,
+Thursday Boot Company, Taft, Vasque, Lowa, Zamberlan, Scarpa, Oboz, Northside, Kamik, Baffin, Pajar,
 Kuhl, prAna, Smartwool, Icebreaker, Helly Hansen, Spyder, Burton, Obermeyer, Stio, Cotopaxi, Topo Designs,
 `;
 
-const norm = (s) => String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+const norm = (s) => String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .replace(/&/g, ' and ').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+// Looser form for matching: drop plural/possessive "s" and "the", so
+// "red wings" = "Red Wing", "levis" = "Levi's", "north face" = "The North Face".
+const loose = (s) => norm(s).split(' ').filter((w) => w !== 'the')
+  .map((w) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w)).join(' ');
+
+// Small typo tolerance (edit distance).
+function distance(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[a.length][b.length];
+}
 
 const popular = [];
 {
@@ -69,8 +91,8 @@ export const setCustomBrands = (list) => localStorage.setItem('customBrands', JS
 
 // Is this exact brand already known (popular or added)?
 export const isKnownBrand = (name) => {
-  const k = norm(name);
-  return !!k && [...popular, ...getCustomBrands()].some((b) => norm(b) === k);
+  const k = loose(name);
+  return !!k && [...popular, ...getCustomBrands()].some((b) => loose(b) === k);
 };
 
 /**
@@ -82,6 +104,8 @@ export const isKnownBrand = (name) => {
 export function suggestBrands(typed, limit = 8) {
   const q = norm(typed);
   if (!q) return [];
+  const ql = loose(typed) || q;
+  const qs = q.replace(/ /g, '');
   const pool = [...getCustomBrands(), ...popular];
   const seen = new Set();
   const scored = [];
@@ -89,11 +113,17 @@ export function suggestBrands(typed, limit = 8) {
     const n = norm(name);
     if (seen.has(n)) return;
     seen.add(n);
-    const squashed = n.replace(/ /g, '');
+    const nl = loose(name);
+    const ns = n.replace(/ /g, '');
     let score = -1;
-    if (n.startsWith(q) || squashed.startsWith(q.replace(/ /g, ''))) score = 0;
-    else if (n.split(' ').some((w) => w.startsWith(q))) score = 1;
-    else if (q.length >= 3 && n.includes(q)) score = 2;
+    if (n.startsWith(q) || nl.startsWith(ql) || ns.startsWith(qs)) score = 0; // "nau" → Nautica, "red wings" → Red Wing
+    else if (n.split(' ').some((w) => w.startsWith(q)) || nl.split(' ').some((w) => w.startsWith(ql))) score = 1; // "lauren" → Polo Ralph Lauren
+    else if (q.length >= 3 && (n.includes(q) || nl.includes(ql))) score = 2;
+    else if (qs.length >= 4) {
+      // typo tolerance: compare against the start of the name, same length
+      const d = Math.min(distance(qs, ns.slice(0, qs.length)), distance(qs, ns.slice(0, qs.length + 1)), distance(qs, ns));
+      if (d <= (qs.length >= 7 ? 2 : 1)) score = 3;
+    }
     if (score >= 0) scored.push({ name, score, i });
   });
   return scored.sort((a, b) => a.score - b.score || a.i - b.i).slice(0, limit).map((x) => x.name);

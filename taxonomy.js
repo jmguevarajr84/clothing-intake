@@ -100,7 +100,12 @@ export const TREE = [
 
   n('Shoes', [
     n('Sneakers', ['Low-top', 'High-top', 'Running', 'Basketball', 'Skate', 'Slip-on']),
-    n('Boots', ['Ankle', 'Chelsea', 'Combat', 'Work', 'Cowboy / Western', 'Knee-high', 'Hiking', 'Snow / Rain']),
+    n('Boots', [
+      'Ankle', 'Chelsea', 'Combat',
+      n('Work', [], { attrs: ['safetyToe'] }),
+      n('Cowboy / Western', [], { attrs: ['westernHeel'] }),
+      'Moc toe', 'Lace-up', 'Knee-high', 'Hiking', 'Snow / Rain',
+    ], { attrs: ['toeStyle', 'shaftHeight', 'waterproof'] }),
     n('Dress shoes', ['Oxford', 'Derby', 'Loafer', 'Monk strap', 'Brogue']),
     n('Heels', ['Pumps', 'Stilettos', 'Block heel', 'Wedges', 'Platform', 'Mules'], { only: ['Women'], attrs: ['heelHeight'] }),
     n('Flats', ['Ballet', 'Loafer', 'Mary Jane'], { only: F }),
@@ -144,6 +149,11 @@ export const ATTRS = {
   lapel: { label: 'Lapel', options: ['Notch', 'Peak', 'Shawl'] },
   heelHeight: { label: 'Heel height', options: ['Under 2"', '2-3"', '3-4"', 'Over 4"'] },
   shoeWidth: { label: 'Width', options: ['Narrow', 'Medium', 'Wide', 'Extra wide'] },
+  toeStyle: { label: 'Toe', options: ['Round', 'Square', 'Pointed', 'Moc toe', 'Snip toe'] },
+  shaftHeight: { label: 'Shaft height', options: ['Ankle', '6"', '8"', '10"+', 'Knee-high'] },
+  waterproof: { label: 'Waterproof', options: ['Waterproof', 'Not waterproof'] },
+  safetyToe: { label: 'Safety toe', options: ['Steel toe', 'Composite toe', 'Soft toe'] },
+  westernHeel: { label: 'Heel', options: ['Riding / Cowboy', 'Walking', 'Roper'] },
   shoeMaterial: { label: 'Upper material', options: ['Leather', 'Suede', 'Canvas', 'Mesh', 'Synthetic', 'Rubber'] },
   bagMaterial: { label: 'Bag material', options: ['Leather', 'Faux leather', 'Canvas', 'Nylon', 'Straw', 'Coated canvas'] },
   hardware: { label: 'Hardware', options: ['Gold', 'Silver', 'Gunmetal', 'None'] },
@@ -151,13 +161,43 @@ export const ATTRS = {
 };
 
 // Fields every item has (in addition to the category-specific ones).
-export const SIZE_TYPES = ['Regular', 'Petite', 'Tall', 'Plus', 'Big & Tall', 'Maternity', 'Juniors'];
+export const SIZE_TYPES = ['Regular', 'Petite', 'Tall', 'Plus', 'Big & Tall', 'Maternity', 'Juniors', 'Husky', 'Slim'];
+const SIZE_TYPES_BY_DEPT = {
+  Men: ['Regular', 'Big & Tall', 'Tall', 'Slim'],
+  Women: ['Regular', 'Petite', 'Tall', 'Plus', 'Maternity', 'Juniors'],
+  Boys: ['Regular', 'Slim', 'Husky'],
+  Girls: ['Regular', 'Slim', 'Plus'],
+  Unisex: ['Regular', 'Tall', 'Plus'],
+};
+
+// Which of the general detail fields apply, based on department + top category.
+// Keys: size, sizeType, pattern, material. Everything else always shows.
+const HIDE_BY_CATEGORY = {
+  Shoes: ['sizeType', 'pattern', 'material'], // upper material is asked in the shoe fields
+  Bags: ['size', 'sizeType', 'material'], // bag material is asked in the bag fields
+  Accessories: ['sizeType'],
+  'Baby & Toddler': ['sizeType'],
+  Swimwear: ['material'],
+};
+export function detailFields(dept, top) {
+  const hidden = new Set(HIDE_BY_CATEGORY[top] || []);
+  if (dept === 'Baby') hidden.add('sizeType');
+  const sizeTypes = SIZE_TYPES_BY_DEPT[dept] || [];
+  if (!sizeTypes.length) hidden.add('sizeType');
+  let sizeLabel = 'Size';
+  if (top === 'Shoes') sizeLabel = { Men: "Shoe size (US men's)", Women: "Shoe size (US women's)", Boys: 'Shoe size (US kids)', Girls: 'Shoe size (US kids)', Baby: 'Shoe size (US baby)' }[dept] || 'Shoe size (US)';
+  else if (['Jeans', 'Pants', 'Shorts'].includes(top) && dept === 'Men') sizeLabel = 'Size (waist × length, e.g. 32x30)';
+  return { hidden, sizeTypes, sizeLabel };
+}
 export const PATTERNS = ['Solid', 'Striped', 'Plaid', 'Floral', 'Graphic', 'Print', 'Camo', 'Animal print', 'Polka dot', 'Paisley', 'Tie-dye', 'Colorblock'];
 export const CONDITIONS = ['New with tags', 'New without tags', 'Excellent', 'Good', 'Fair', 'Poor'];
 export const SIZE_PICKS = {
   apparel: ['XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL'],
   womenNumeric: ['0', '2', '4', '6', '8', '10', '12', '14', '16'],
   shoes: ['6', '7', '8', '9', '10', '11', '12', '13'],
+  shoesMen: ['7', '7.5', '8', '8.5', '9', '9.5', '10', '10.5', '11', '11.5', '12', '13'],
+  shoesWomen: ['5', '5.5', '6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10', '11'],
+  shoesKids: ['10C', '11C', '12C', '13C', '1Y', '2Y', '3Y', '4Y', '5Y', '6Y', '7Y'],
   kids: ['2T', '3T', '4T', '5', '6', '7', '8', '10', '12', '14', '16'],
   baby: ['NB', '0-3M', '3-6M', '6-9M', '12M', '18M', '24M'],
   waist: ['28', '30', '32', '34', '36', '38', '40'],

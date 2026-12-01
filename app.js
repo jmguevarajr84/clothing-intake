@@ -1,7 +1,7 @@
 // Clothing Intake: photo -> AI details & price -> QR price label.
 // Offline-first; all records live on the device in IndexedDB.
 import {
-  DEPARTMENTS, ATTRS, SIZE_TYPES, PATTERNS, CONDITIONS, SIZE_PICKS, childrenAt, attrsFor, cleanPath,
+  DEPARTMENTS, ATTRS, PATTERNS, CONDITIONS, SIZE_PICKS, childrenAt, attrsFor, cleanPath, detailFields,
 } from './taxonomy.js';
 import qrcode from './vendor/qrcode.mjs';
 import { suggestBrands, isKnownBrand, addCustomBrand, getCustomBrands, setCustomBrands } from './brands.js';
@@ -289,27 +289,31 @@ async function itemScreen(id) {
         <div id="aistatus" class="small muted"></div>
       </div>
 
+      <div class="section-title">Brand</div>
+      <div class="card">
+        <div class="ac">
+          <input type="text" id="brand" name="brand" value="${esc(f.brand)}" placeholder="Start typing, e.g. Nike" aria-label="Brand"
+            autocapitalize="words" autocomplete="off" autocorrect="off" spellcheck="false"
+            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brandlist">
+          <div class="ac-list" id="brandlist" role="listbox" hidden></div>
+        </div>
+      </div>
+
       <div class="section-title">Category</div>
       <div class="card" id="catsec"></div>
 
+      <div id="catprompt" class="card catprompt">👆 Pick the department and category first. The questions below change to fit the item.</div>
+      <div id="aftercat">
       <div class="section-title">Details</div>
       <div class="card">
-        <div class="grid2">
-          <div class="field"><label for="brand">Brand</label>
-            <div class="ac">
-              <input type="text" id="brand" name="brand" value="${esc(f.brand)}" autocapitalize="words" autocomplete="off" autocorrect="off" spellcheck="false"
-                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brandlist">
-              <div class="ac-list" id="brandlist" role="listbox" hidden></div>
-            </div></div>
-          <div class="field"><label for="size">Size</label>${input('size', f.size)}<div id="sizepicks"></div></div>
-        </div>
-        ${field('Size type', chipRow('sizeType', SIZE_TYPES, f.sizeType, 'sm'))}
+        <div class="field" data-f="size"><label for="size" id="sizelabel">Size</label>${input('size', f.size)}<div id="sizepicks"></div></div>
+        <div class="field" data-f="sizeType"><span class="label">Size type</span><div id="sizetypes"></div></div>
         <div class="grid2">
           ${field('Color', input('color', f.color, 'autocapitalize="words"'), 'color')}
           ${field('Secondary color', input('color2', f.color2, 'autocapitalize="words"'), 'color2')}
         </div>
-        ${field('Pattern', chipRow('pattern', PATTERNS, f.pattern, 'sm'))}
-        ${field('Material', input('material', f.material, 'placeholder="e.g. 100% Cotton"'), 'material')}
+        <div data-f="pattern">${field('Pattern', chipRow('pattern', PATTERNS, f.pattern, 'sm'))}</div>
+        <div data-f="material">${field('Material', input('material', f.material, 'placeholder="e.g. 100% Cotton"'), 'material')}</div>
         ${field('Condition', chipRow('condition', CONDITIONS, f.condition))}
         ${field('Flaws', input('flaws', f.flaws, 'placeholder="e.g. small stain on cuff"'), 'flaws')}
       </div>
@@ -351,6 +355,7 @@ async function itemScreen(id) {
         ${field('Notes', `<textarea id="notes" name="notes" rows="2">${esc(f.notes)}</textarea>`, 'notes')}
       </div>
 
+      </div>
       ${existing ? `<button type="button" class="btn danger block" id="delete">Delete item</button>` : ''}
       <div class="savebar"><div class="btns">
         <button class="btn" type="submit">Save</button>
@@ -409,10 +414,26 @@ async function itemScreen(id) {
   };
 
   // --- size quick picks depend on department/category ---
+  // --- show only the detail fields that fit this department + category ---
+  const drawFields = () => {
+    const top = f.path[0];
+    const ready = !!(f.department && top);
+    $('#catprompt').hidden = ready;
+    $('#aftercat').hidden = !ready;
+    const { hidden, sizeTypes, sizeLabel } = detailFields(f.department, top);
+    form.querySelectorAll('[data-f]').forEach((el) => { el.hidden = hidden.has(el.dataset.f); });
+    $('#sizelabel').textContent = sizeLabel;
+    if (f.sizeType && !sizeTypes.includes(f.sizeType)) f.sizeType = sizeTypes.includes('Regular') ? 'Regular' : '';
+    $('#sizetypes').innerHTML = sizeTypes.length ? chipRow('sizeType', sizeTypes, f.sizeType, 'sm') : '';
+  };
+
   const drawSizes = () => {
+    drawFields();
     const top = f.path[0];
     let picks = SIZE_PICKS.apparel;
-    if (top === 'Shoes') picks = SIZE_PICKS.shoes;
+    if (top === 'Shoes') {
+      picks = { Men: SIZE_PICKS.shoesMen, Women: SIZE_PICKS.shoesWomen, Boys: SIZE_PICKS.shoesKids, Girls: SIZE_PICKS.shoesKids }[f.department] || SIZE_PICKS.shoes;
+    }
     else if (f.department === 'Baby') picks = SIZE_PICKS.baby;
     else if (f.department === 'Boys' || f.department === 'Girls') picks = SIZE_PICKS.kids;
     else if (['Jeans', 'Pants', 'Shorts'].includes(top)) picks = [...SIZE_PICKS.waist, ...(f.department === 'Women' ? SIZE_PICKS.womenNumeric : [])];
@@ -661,6 +682,7 @@ async function itemScreen(id) {
     f.price = parsePrice(form.elements.price.value);
     for (const k of ['brand', 'size', 'color', 'color2', 'material', 'flaws', 'title', 'description', 'source', 'notes']) f[k] = String(f[k] ?? '').trim();
     if (!f.title) f.title = autoTitle(f);
+    detailFields(f.department, f.path[0]).hidden.forEach((k) => { f[k] = ''; }); // drop fields that don't apply (e.g. size type on boots)
     f.sku ||= nextSku();
     f.createdAt ||= Date.now();
     f.updatedAt = Date.now();
